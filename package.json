@@ -1,0 +1,42 @@
+{
+  "version": "0.0.1",
+  "name": "@kmamal/media-elements",
+  "description": "HTML audio and video elements for Node.js",
+  "keywords": [
+    "video",
+    "audio",
+    "HTMLMediaElement",
+    "HTMLVideoElement",
+    "HTMLAudioElement",
+    "media",
+    "ffmpeg"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/kmamal/media-elements.git"
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "scripts": {
+    "test": "npx @kmamal/testing"
+  },
+  "dependencies": {
+    "@kmamal/media-decoders": "0.1.1"
+  },
+  "devDependencies": {
+    "@kmamal/testing": "0.0.34"
+  },
+  "allowScripts": {
+    "@kmamal/media-decoders": true
+  }
+}
