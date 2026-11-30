@@ -2,6 +2,7 @@ import T from '@kmamal/testing'
 import V8 from 'node:v8'
 import Vm from 'node:vm'
 import E from '../src/index.js'
+import Decoders from '@kmamal/media-decoders'
 import { fixture, sleep, once, startServer } from './helpers/common.mjs'
 
 V8.setFlagsFromString('--expose-gc')
@@ -24,10 +25,8 @@ const tracker = () => {
 	return { collected, track }
 }
 
-const grayVideo = (options = {}) => new E.Video({ videoOutput: { format: 'gray' }, ...options })
-
 const loadVideo = async (track, src) => {
-	const video = track(grayVideo(), 'element')
+	const video = track(new E.Video(), 'element')
 	video.src = src
 	await once(video, 'canplaythrough')
 	const { _file: file, _reader: reader, _loader: loader } = video
@@ -66,7 +65,7 @@ T.test("a dropped audio element releases its file after handing out its sound", 
 	const create = async () => {
 		const audio = track(new E.Audio(fixture('sine.wav')), 'element')
 		await once(audio, 'canplaythrough')
-		const { feed } = audio.captureAudio()
+		const [ { feed } ] = audio.captureStream().getAudioTracks()
 		return { file: audio._file, feed }
 	}
 	const { file, feed } = await create()
@@ -74,14 +73,14 @@ T.test("a dropped audio element releases its file after handing out its sound", 
 	await collect(() => collected.has('element'))
 	t.ok(collected.has('element'))
 	t.ok(file.closed)
-	t.throws(() => { E.decoders.createAudioFeedReader(feed, { sampleRate: 48000 }) })
+	t.throws(() => { Decoders.createAudioFeedReader(feed, { sampleRate: 48000 }) })
 })
 
 T.test("a playing element is kept until it pauses", async (t) => {
 	t.timeout(10e3)
 	const { collected, track } = tracker()
 	const start = async () => {
-		const video = track(grayVideo(), 'element')
+		const video = track(new E.Video(), 'element')
 		video.src = fixture('vp9.webm')
 		await video.play()
 		return { ref: new WeakRef(video), file: video._file }
@@ -100,7 +99,7 @@ T.test("an element that loads again releases only its new file", async (t) => {
 	t.timeout(10e3)
 	const { collected, track } = tracker()
 	const create = async () => {
-		const video = track(grayVideo(), 'element')
+		const video = track(new E.Video(), 'element')
 		video.src = fixture('vp9.webm')
 		await once(video, 'canplaythrough')
 		const first = video._file

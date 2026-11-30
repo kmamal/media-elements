@@ -2,15 +2,16 @@ const Decoders = require('@kmamal/media-decoders')
 
 const ELEMENT_SEQ = 0
 const READER_SEQ = 1
+const READERS = 2
 
-const VOLUME = 1
-const MUTED = 2
-const PAUSED = 3
-const RATE = 4
-const READ_AT = 5
-const LATENCY = 6
-const SAMPLE_RATE = 7
-const READ_RATE = 8
+const VOLUME = 2
+const MUTED = 3
+const PAUSED = 4
+const RATE = 5
+const READ_AT = 6
+const LATENCY = 7
+const SAMPLE_RATE = 8
+const READ_RATE = 9
 const CONTROL_SIZE = (READ_RATE + 1) * 8
 
 const now = () => Number(process.hrtime.bigint()) / 1e9
@@ -20,10 +21,10 @@ const DEFAULTS = { volume: 1, muted: false, paused: false, rate: 1 }
 class Control {
 	constructor (buffer = new SharedArrayBuffer(CONTROL_SIZE)) {
 		if (!(buffer instanceof SharedArrayBuffer) || buffer.byteLength !== CONTROL_SIZE) {
-			throw new TypeError("control must be a SharedArrayBuffer from captureAudio()")
+			throw new TypeError("control must be a SharedArrayBuffer from captureStream()")
 		}
 		this.buffer = buffer
-		this._ints = new Int32Array(buffer, 0, 2)
+		this._ints = new Int32Array(buffer, 0, 4)
 		this._floats = new Float64Array(buffer)
 	}
 
@@ -72,6 +73,18 @@ class Control {
 
 	wake () { Atomics.notify(this._ints, ELEMENT_SEQ) }
 
+	read () { return Atomics.load(this._ints, READERS) > 0 }
+
+	addReaders (delta) {
+		Atomics.add(this._ints, READERS, delta)
+		Atomics.notify(this._ints, READERS)
+	}
+
+	readersChanged () {
+		const result = Atomics.waitAsync(this._ints, READERS, Atomics.load(this._ints, READERS))
+		return result.async ? result.value : Promise.resolve()
+	}
+
 	setRead (latency, sampleRate, rate) {
 		const at = now()
 		this._write(READER_SEQ, (floats) => {
@@ -94,13 +107,16 @@ class Control {
 	}
 }
 
-class FeedPlayer {
+class AudioFeedPlayer {
 	constructor (audio, options) {
-		if (audio === null || typeof audio !== 'object') { throw new TypeError("audio must be an object") }
-		const control = new Control(audio.control)
+		if (audio === null || typeof audio !== 'object') { throw new TypeError("audio must be a MediaStreamTrack or an object") }
+		if (audio.feed === null) { throw new TypeError("the track has no feed") }
+		const control = new Control(audio.control ?? undefined)
 		this._reader = Decoders.createAudioFeedReader(audio.feed, options)
 		this._control = control
 		this.sampleRate = this._reader.sampleRate
+		this._reading = true
+		control.addReaders(1)
 	}
 
 	get channels () { return this._reader.channels }
@@ -140,14 +156,28 @@ class FeedPlayer {
 	}
 
 	close () {
+		if (this._reading) {
+			this._reading = false
+			this._control.addReaders(-1)
+		}
 		this._reader.close()
 		this._control.wake()
 	}
 }
 
-const createFeedPlayer = (audio, options) => new FeedPlayer(audio, options)
+const watchControl = (ref, control) => {
+	control.readersChanged().then(() => {
+		const element = ref.deref()
+		if (element === undefined) { return }
+		element._onReaders()
+		watchControl(ref, control)
+	})
+}
+
+const createAudioFeedPlayer = (audio, options) => new AudioFeedPlayer(audio, options)
 
 module.exports = {
 	Control,
-	createFeedPlayer,
+	watchControl,
+	createAudioFeedPlayer,
 }

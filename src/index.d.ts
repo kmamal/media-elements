@@ -1,29 +1,61 @@
-import * as decoders from '@kmamal/media-decoders'
-import type { FrameFormat, AudioFeed, AudioFeedReaderOptions, VideoFrame } from '@kmamal/media-decoders'
-
-export { decoders }
-
-export interface VideoOutputOptions {
-	format?: FrameFormat
-	width?: number
-	height?: number
-}
+import type { FrameFormat, AudioFeed, AudioFeedReaderOptions, VideoFeed, VideoFeedReaderOptions, VideoFeedPosition, VideoFeedAt, FeedError, SignalOptions, VideoFrame } from '@kmamal/media-decoders'
 
 export type FetchFunction = (url: string, init?: RequestInit) => Promise<Response>
 export type ResolveFunction = (src: string) => string | null
 
-export interface CapturedAudio {
-	readonly feed: SharedArrayBuffer
-	readonly control: SharedArrayBuffer
+export type MediaStreamTrackState = 'live' | 'ended'
+
+export interface MediaTrackSettings {
+	deviceId?: string
+	channelCount?: number
+	[key: string]: any
 }
 
-export type AudioOutputFunction = (audio: CapturedAudio) => (() => void) | void
+export class MediaStreamTrack extends EventTarget {
+	constructor (init?: { kind?: string, label?: string, source?: any, settings?: MediaTrackSettings, feed?: SharedArrayBuffer | null, control?: SharedArrayBuffer | null })
+	readonly contentHint: string
+	readonly id: string
+	readonly kind: string
+	readonly label: string
+	readonly muted: boolean
+	readonly readyState: MediaStreamTrackState
+	readonly feed: SharedArrayBuffer | null
+	readonly control: SharedArrayBuffer | null
+	readonly currentFrame: VideoFrame | null
+	enabled: boolean
+	onended: ((this: MediaStreamTrack, event: Event) => any) | null
+	onmute: ((this: MediaStreamTrack, event: Event) => any) | null
+	onunmute: ((this: MediaStreamTrack, event: Event) => any) | null
+
+	applyConstraints (constraints?: any): Promise<void>
+	clone (): MediaStreamTrack
+	getCapabilities (): Record<string, any>
+	getConstraints (): Record<string, any>
+	getSettings (): MediaTrackSettings
+	stop (): void
+}
+
+export class MediaStream extends EventTarget {
+	constructor (init?: MediaStream | MediaStreamTrack[])
+	readonly active: boolean
+	readonly id: string
+	onaddtrack: ((this: MediaStream, event: Event) => any) | null
+	onremovetrack: ((this: MediaStream, event: Event) => any) | null
+	onactive: ((this: MediaStream, event: Event) => any) | null
+	oninactive: ((this: MediaStream, event: Event) => any) | null
+
+	addTrack (track: MediaStreamTrack): void
+	clone (): MediaStream
+	getAudioTracks (): MediaStreamTrack[]
+	getTrackById (trackId: string): MediaStreamTrack | null
+	getTracks (): MediaStreamTrack[]
+	getVideoTracks (): MediaStreamTrack[]
+	removeTrack (track: MediaStreamTrack): void
+}
 
 export interface MediaElementOptions {
 	fetch?: FetchFunction
 	resolve?: ResolveFunction
-	audioOutput?: AudioOutputFunction
-	videoOutput?: VideoOutputOptions | false
 }
 
 export class MediaError {
@@ -67,7 +99,7 @@ export class HTMLMediaElement extends EventTarget {
 	readonly NETWORK_LOADING: 2
 	readonly NETWORK_NO_SOURCE: 3
 
-	constructor (options?: MediaElementOptions)
+	protected constructor (options?: MediaElementOptions)
 
 	src: string
 	readonly currentSrc: string
@@ -99,7 +131,7 @@ export class HTMLMediaElement extends EventTarget {
 	fastSeek (time: number): void
 	getStartDate (): Date
 	canPlayType (type: string): '' | 'maybe' | 'probably'
-	captureAudio (): CapturedAudio
+	captureStream (): MediaStream
 	load (): void
 	play (): Promise<void>
 	pause (): void
@@ -151,13 +183,14 @@ export interface VideoPlaybackQuality {
 }
 
 export class HTMLVideoElement extends HTMLMediaElement {
+	constructor (options?: MediaElementOptions)
+
 	width: number
 	height: number
 	poster: string
 	playsInline: boolean
 	readonly videoWidth: number
 	readonly videoHeight: number
-	readonly currentFrame: VideoFrame | null
 	requestVideoFrameCallback (callback: (now: number, metadata: VideoFrameCallbackMetadata) => void): number
 	cancelVideoFrameCallback (id: number): void
 	getVideoPlaybackQuality (): VideoPlaybackQuality
@@ -167,7 +200,7 @@ export class Audio extends HTMLAudioElement {}
 
 export class Video extends HTMLVideoElement {}
 
-export interface FeedPlayer {
+export interface AudioFeedPlayer {
 	readonly sampleRate: number
 	readonly channels: number
 	readonly ended: boolean
@@ -177,4 +210,19 @@ export interface FeedPlayer {
 	close (): void
 }
 
-export function createFeedPlayer (audio: { feed: AudioFeed | SharedArrayBuffer, control?: SharedArrayBuffer }, options: AudioFeedReaderOptions): FeedPlayer
+export function createAudioFeedPlayer (audio: MediaStreamTrack | { feed: AudioFeed | SharedArrayBuffer, control?: SharedArrayBuffer }, options?: AudioFeedReaderOptions): AudioFeedPlayer
+
+export interface VideoFeedSampler {
+	readonly format: FrameFormat
+	readonly width: number
+	readonly height: number
+	readonly ended: boolean
+	readonly error: FeedError | null
+	readonly closed: boolean
+	at (position: VideoFeedPosition): VideoFeedAt
+	release (frame: VideoFrame): void
+	wait (position: VideoFeedPosition, options?: SignalOptions): Promise<void>
+	close (): void
+}
+
+export function createVideoFeedSampler (video: MediaStreamTrack | { feed: VideoFeed | SharedArrayBuffer, control?: SharedArrayBuffer }, options: VideoFeedReaderOptions): VideoFeedSampler

@@ -2,10 +2,9 @@ import T from '@kmamal/testing'
 import Fs from 'node:fs'
 import { Worker } from 'node:worker_threads'
 import E from '../src/index.js'
+import M from '@kmamal/media-decoders'
 import { Control } from '../src/feed-player.js'
 import { root, fixture, sleep } from './helpers/common.mjs'
-
-const M = E.decoders
 
 const near = (a, b, epsilon) => Math.abs(a - b) <= epsilon
 
@@ -28,9 +27,9 @@ T.test("the feed player applies the element's transport", async (t) => {
 	t.timeout(10e3)
 	const expected = await reference()
 	const audio = new E.Audio(fixture('sine.wav'))
-	const feed = audio.captureAudio()
+	const [ feed ] = audio.captureStream().getAudioTracks()
+	const player = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
 	await audio.play()
-	const player = E.createFeedPlayer(feed, { sampleRate: 44100 })
 
 	t.equal(maxDifference(await read(player, 1024), expected.subarray(0, 1024)), 0)
 
@@ -78,13 +77,13 @@ T.test("the feed player applies the element's transport", async (t) => {
 T.test("the element's position follows the player's latency", async (t) => {
 	t.timeout(10e3)
 	const audio = new E.Audio(fixture('sine.wav'))
-	const feed = audio.captureAudio()
+	const [ feed ] = audio.captureStream().getAudioTracks()
+	const player = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
 	await audio.play()
-	const player = E.createFeedPlayer(feed, { sampleRate: 44100 })
 	await read(player, 4410, 0.05)
 	t.ok(audio.currentTime >= 0 && audio.currentTime < 0.01, audio.currentTime)
 	await sleep(100)
-	t.ok(audio.currentTime > 0.03 && audio.currentTime < 0.09, audio.currentTime)
+	t.ok(audio.currentTime > 0.03 && audio.currentTime < 0.09, { now: audio.currentTime })
 	await sleep(100)
 	t.ok(near(audio.currentTime, 0.1, 1e-9), audio.currentTime)
 	player.close()
@@ -94,9 +93,9 @@ T.test("the element's position follows the player's latency", async (t) => {
 T.test("the element's position does not go backwards", async (t) => {
 	t.timeout(10e3)
 	const audio = new E.Audio(fixture('sine.wav'))
-	const feed = audio.captureAudio()
+	const [ feed ] = audio.captureStream().getAudioTracks()
+	const player = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
 	await audio.play()
-	const player = E.createFeedPlayer(feed, { sampleRate: 44100 })
 	await read(player, 4410)
 	await sleep(200)
 	const before = audio.currentTime
@@ -113,7 +112,7 @@ T.test("a feed player on a feed without an element plays it as is", async (t) =>
 	const file = await M.open(fixture('sine.wav'))
 	const feed = M.createAudioFeed()
 	file.tracks[0].attachFeed(feed)
-	const player = E.createFeedPlayer({ feed }, { sampleRate: 44100 })
+	const player = E.createAudioFeedPlayer({ feed }, { sampleRate: 44100 })
 	t.equal(maxDifference(await read(player, 4096), expected.subarray(0, 4096)), 0)
 	player.close()
 	file.close()
@@ -151,7 +150,7 @@ T.test("a waiting feed player wakes when the transport changes", async (t) => {
 	file.tracks[0].attachFeed(feed)
 	const control = new Control()
 	control.setTransport({ volume: 1, muted: false, paused: false, rate: 1 })
-	const player = E.createFeedPlayer({ feed, control: control.buffer }, { sampleRate: 44100 })
+	const player = E.createAudioFeedPlayer({ feed, control: control.buffer }, { sampleRate: 44100 })
 	let frames = 0
 	while (frames < 44100 * 5.5) { frames += (await read(player, 4410)).length }
 
@@ -174,24 +173,35 @@ T.test("a waiting feed player wakes when the transport changes", async (t) => {
 T.test("the element follows a feed player on a worker thread", async (t) => {
 	t.timeout(10e3)
 	const audio = new E.Audio(fixture('sine.wav'))
-	const feed = audio.captureAudio()
-	await audio.play()
+	const [ track ] = audio.captureStream().getAudioTracks()
 	const script = `
 		const { workerData, parentPort } = require('node:worker_threads')
 		const E = require(${JSON.stringify(`${root}/src/index.js`)})
-		const player = E.createFeedPlayer(workerData.feed, { sampleRate: 44100 })
+		const player = E.createAudioFeedPlayer(workerData.feed, { sampleRate: 44100 })
+		parentPort.postMessage('open')
 		const channels = [ new Float32Array(4410) ]
 		player.wait(4410).then(() => {
 			parentPort.postMessage(player.readInto(channels, 0.05))
+		})
+		parentPort.once('message', () => {
 			player.close()
+			parentPort.postMessage('closed')
 		})
 	`
-	const worker = new Worker(script, { eval: true, workerData: { feed } })
+	const worker = new Worker(script, { eval: true, workerData: { feed: { feed: track.feed, control: track.control } } })
+	await new Promise((resolve) => { worker.once('message', resolve) })
+	await audio.play()
 	const frames = await new Promise((resolve) => { worker.once('message', resolve) })
 	t.equal(frames, 4410)
 	t.ok(audio.currentTime < 0.01, audio.currentTime)
 	await sleep(100)
 	t.ok(audio.currentTime > 0.03 && audio.currentTime < 0.09, audio.currentTime)
+	worker.postMessage('close')
+	await new Promise((resolve) => { worker.once('message', resolve) })
+	await sleep(20)
+	const from = audio.currentTime
+	await sleep(100)
+	t.ok(audio.currentTime > from + 0.07, { from, now: audio.currentTime })
 	await worker.terminate()
 	audio.src = ''
 })
@@ -206,7 +216,7 @@ T.test("closing a feed player ends its wait", async (t) => {
 	file.tracks[0].attachFeed(feed)
 	const control = new Control()
 	control.setTransport({ volume: 1, muted: false, paused: false, rate: 1 })
-	const player = E.createFeedPlayer({ feed, control: control.buffer }, { sampleRate: 44100 })
+	const player = E.createAudioFeedPlayer({ feed, control: control.buffer }, { sampleRate: 44100 })
 	let frames = 0
 	while (frames < 44100 * 5.5) { frames += (await read(player, 4410)).length }
 

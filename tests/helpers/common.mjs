@@ -13,7 +13,11 @@ export const once = (target, type) => new Promise((resolve) => {
 	target.addEventListener(type, resolve, { once: true })
 })
 
-export const frameNumber = (frame) => Math.round((frame.planes[0][0] - 16) / 10)
+export const frameNumber = (frame) => frame.format === 'rgba'
+	? Math.round(frame.planes[0][0] * 219 / 2550)
+	: Math.round((frame.planes[0][0] - 16) / 10)
+
+export const picture = (video) => video.captureStream().getVideoTracks()[0].currentFrame
 
 export const recordEvents = (element, types) => {
 	const events = []

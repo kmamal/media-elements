@@ -1,0 +1,32 @@
+import T from '@kmamal/testing'
+import E from '../src/index.js'
+
+T.test("media stream tracks", (t) => {
+	const feed = new SharedArrayBuffer(8)
+	const control = new SharedArrayBuffer(8)
+	const track = new E.MediaStreamTrack({ kind: 'audio', label: 'a', feed, control })
+	t.equal(track.feed, feed)
+	t.equal(track.control, control)
+	t.equal(track.readyState, 'live')
+
+	const copy = track.clone()
+	t.ok(copy.id !== track.id)
+	t.equal(copy.feed, feed)
+	t.equal(copy.control, control)
+
+	const stream = new E.MediaStream([ track, copy ])
+	t.equal(stream.getAudioTracks().length, 2)
+	t.equal(stream.getVideoTracks().length, 0)
+	t.equal(stream.getTrackById(copy.id), copy)
+	t.ok(stream.active)
+	track.stop()
+	copy.stop()
+	t.equal(track.readyState, 'ended')
+	t.ok(!stream.active)
+	t.throws(() => stream.addTrack({}))
+
+	const bare = new E.MediaStreamTrack()
+	t.equal(bare.feed, null)
+	t.equal(bare.control, null)
+	t.throws(() => E.createAudioFeedPlayer(bare))
+})

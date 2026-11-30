@@ -4,13 +4,12 @@ import Os from 'node:os'
 import Path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import E from '../src/index.js'
-import { fixture, sleep, once, frameNumber, recordEvents } from './helpers/common.mjs'
-
-const grayVideo = (options = {}) => new E.Video({ videoOutput: { format: 'gray' }, ...options })
+import Decoders from '@kmamal/media-decoders'
+import { fixture, sleep, once, frameNumber, picture, recordEvents } from './helpers/common.mjs'
 
 T.test("load events and metadata", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	const events = recordEvents(video, [ 'loadstart', 'durationchange', 'resize', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough' ])
 	t.equal(video.readyState, video.HAVE_NOTHING)
 	t.equal(video.networkState, video.NETWORK_EMPTY)
@@ -25,7 +24,7 @@ T.test("load events and metadata", async (t) => {
 	t.equal(video.networkState, video.NETWORK_IDLE)
 	t.equal(video.paused, true)
 	t.equal(video.currentTime, 0)
-	t.equal(frameNumber(video.currentFrame), 0)
+	t.equal(frameNumber(picture(video)), 0)
 	t.equal(video.seekable.end(0), 2)
 	t.equal(video.buffered.end(0), 2)
 	video.src = ''
@@ -33,12 +32,12 @@ T.test("load events and metadata", async (t) => {
 
 T.test("plays in real time and ends", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	video.src = fixture('vp9.webm')
 	const numbers = []
 	const onFrame = (_, metadata) => {
-		numbers.push(frameNumber(video.currentFrame))
-		t.equal(metadata.mediaTime, video.currentFrame.timestamp)
+		numbers.push(frameNumber(picture(video)))
+		t.equal(metadata.mediaTime, picture(video).timestamp)
 		video.requestVideoFrameCallback(onFrame)
 	}
 	video.requestVideoFrameCallback(onFrame)
@@ -59,7 +58,7 @@ T.test("plays in real time and ends", async (t) => {
 
 T.test("play after end restarts", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	video.src = fixture('vp9.webm')
 	video.playbackRate = 4
 	await video.play()
@@ -73,13 +72,13 @@ T.test("play after end restarts", async (t) => {
 
 T.test("loops", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	video.src = fixture('vp9.webm')
 	video.loop = true
 	video.playbackRate = 4
 	const numbers = []
 	const onFrame = () => {
-		numbers.push(frameNumber(video.currentFrame))
+		numbers.push(frameNumber(picture(video)))
 		video.requestVideoFrameCallback(onFrame)
 	}
 	video.requestVideoFrameCallback(onFrame)
@@ -97,7 +96,7 @@ T.test("loops", async (t) => {
 
 T.test("seeks", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	video.src = fixture('vp9.webm')
 	await once(video, 'canplay')
 	for (const [ time, number ] of [ [ 1.55, 15 ], [ 0.33, 3 ], [ 2, 19 ], [ 0, 0 ] ]) {
@@ -109,28 +108,28 @@ T.test("seeks", async (t) => {
 		t.equal(events, [ 'seeking', 'seeked' ])
 		t.equal(video.seeking, false)
 		t.equal(video.currentTime, time)
-		t.equal(frameNumber(video.currentFrame), number, { time })
+		t.equal(frameNumber(picture(video)), number, { time })
 	}
 	video.src = ''
 })
 
 T.test("steps through frames", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	video.src = fixture('vp9.webm')
 	await once(video, 'canplay')
 	for (let i = 1; i < 20; i++) {
-		const frame = video.currentFrame
+		const frame = picture(video)
 		video.currentTime = frame.timestamp + frame.duration
 		await once(video, 'seeked')
-		t.equal(frameNumber(video.currentFrame), i)
+		t.equal(frameNumber(picture(video)), i)
 	}
 	video.src = ''
 })
 
 T.test("pause holds the position", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	video.src = fixture('vp9.webm')
 	await video.play()
 	await sleep(700)
@@ -139,7 +138,7 @@ T.test("pause holds the position", async (t) => {
 	t.ok(held > 0.6 && held < 0.9, { held })
 	await sleep(300)
 	t.equal(video.currentTime, held)
-	const frame = video.currentFrame
+	const frame = picture(video)
 	t.ok(frame.timestamp <= held && held < frame.timestamp + frame.duration, { held, timestamp: frame.timestamp })
 	await video.play()
 	await sleep(200)
@@ -149,13 +148,13 @@ T.test("pause holds the position", async (t) => {
 
 T.test("currentFrame tracks the position between ticks", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	video.src = fixture('vp9.webm')
 	await video.play()
 	for (let i = 0; i < 10; i++) {
 		await sleep(37)
 		const time = video.currentTime
-		const frame = video.currentFrame
+		const frame = picture(video)
 		t.ok(frame.timestamp <= time + 0.02 && time < frame.timestamp + frame.duration + 0.02, { time, timestamp: frame.timestamp })
 	}
 	video.src = ''
@@ -163,7 +162,7 @@ T.test("currentFrame tracks the position between ticks", async (t) => {
 
 T.test("video frame callbacks", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	video.src = fixture('vp9.webm')
 	await once(video, 'canplay')
 	let called = 0
@@ -177,7 +176,7 @@ T.test("video frame callbacks", async (t) => {
 	video.currentTime = 1
 	await once(video, 'seeked')
 	inside = true
-	t.ok(video.currentFrame !== null)
+	t.ok(picture(video) !== null)
 	inside = false
 	await sleep(10)
 	t.equal(called, 1)
@@ -191,32 +190,11 @@ T.test("video output", async (t) => {
 	await once(video, 'canplay')
 	t.equal(video.videoWidth, 72)
 	t.equal(video.videoHeight, 48)
-	t.equal(video.currentFrame.format, 'rgba')
-	t.equal(video.currentFrame.width, 72)
-	t.equal(video.currentFrame.height, 48)
-	t.equal(video.currentFrame.data.length, 72 * 48 * 4)
+	t.equal(picture(video).format, 'rgba')
+	t.equal(picture(video).width, 72)
+	t.equal(picture(video).height, 48)
+	t.equal(picture(video).data.length, 72 * 48 * 4)
 	video.src = ''
-
-	const scaled = new E.Video({ videoOutput: { format: 'yuv420p', width: 32, height: 16 } })
-	scaled.src = fixture('sar.webm')
-	await once(scaled, 'canplay')
-	t.equal(scaled.videoWidth, 72)
-	t.equal(scaled.currentFrame.width, 32)
-	t.equal(scaled.currentFrame.planes.length, 3)
-	t.equal(scaled.currentFrame.colorMatrix, 'bt601')
-	scaled.src = ''
-
-	t.throws(() => new E.Video({ videoOutput: { format: 'bgra' } }))
-	t.throws(() => new E.Video({ videoOutput: { width: 10 } }))
-	t.throws(() => new E.Video({ videoOutput: null }))
-	t.throws(() => new E.Video({ audioOutput: null }))
-
-	const skipped = new E.Video({ videoOutput: false })
-	skipped.src = fixture('late-video.webm')
-	await once(skipped, 'canplay')
-	t.equal(skipped.currentFrame, null)
-	t.equal(skipped.duration, 2.5)
-	skipped.src = ''
 })
 
 T.test("rotated video", async (t) => {
@@ -226,34 +204,34 @@ T.test("rotated video", async (t) => {
 	await once(video, 'canplay')
 	t.equal(video.videoWidth, 18)
 	t.equal(video.videoHeight, 34)
-	t.equal(video.currentFrame.width, 18)
-	t.equal(video.currentFrame.height, 34)
-	t.equal(video.currentFrame.data.length, 18 * 34 * 4)
+	t.equal(picture(video).width, 18)
+	t.equal(picture(video).height, 34)
+	t.equal(picture(video).data.length, 18 * 34 * 4)
 	video.src = ''
 })
 
 T.test("black frame before a late track", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	video.src = fixture('late-video.webm')
 	await once(video, 'canplay')
-	t.equal(video.currentFrame.timestamp, 0)
-	t.equal(video.currentFrame.data[0], 16)
+	t.equal(picture(video).timestamp, 0)
+	t.equal(picture(video).data[0], 0)
 	video.currentTime = 0.6
 	await once(video, 'seeked')
-	t.equal(frameNumber(video.currentFrame), 1)
+	t.equal(frameNumber(picture(video)), 1)
 	video.src = ''
 })
 
 T.test("file URLs and relative paths", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	video.src = pathToFileURL(fixture('vp9.webm')).href
 	await once(video, 'canplay')
 	t.equal(video.duration, 2)
 	video.src = ''
 
-	const relative = grayVideo({ resolve: (src) => fixture(src) })
+	const relative = new E.Video({ resolve: (src) => fixture(src) })
 	relative.src = 'vp9.webm'
 	await once(relative, 'canplay')
 	t.equal(relative.duration, 2)
@@ -262,7 +240,7 @@ T.test("file URLs and relative paths", async (t) => {
 
 T.test("errors", async (t) => {
 	t.timeout(10e3)
-	const missing = grayVideo()
+	const missing = new E.Video()
 	missing.src = fixture('missing.webm')
 	await once(missing, 'error')
 	t.equal(missing.error.code, E.MediaError.MEDIA_ERR_NETWORK)
@@ -272,13 +250,13 @@ T.test("errors", async (t) => {
 	const unreadablePath = Path.join(dir, 'unreadable.webm')
 	Fs.copyFileSync(fixture('vp9.webm'), unreadablePath)
 	Fs.chmodSync(unreadablePath, 0o000)
-	const unreadable = grayVideo()
+	const unreadable = new E.Video()
 	unreadable.src = unreadablePath
 	await once(unreadable, 'error')
 	Fs.rmSync(dir, { recursive: true })
 	t.equal(unreadable.error.code, E.MediaError.MEDIA_ERR_NETWORK)
 
-	const unsupported = grayVideo()
+	const unsupported = new E.Video()
 	unsupported.src = fixture('mjpeg.mkv')
 	const playing = unsupported.play()
 	playing.catch(() => {})
@@ -287,7 +265,7 @@ T.test("errors", async (t) => {
 	t.ok(unsupported.error.message.includes('mjpeg'), { message: unsupported.error.message })
 	await t.throwsAsync(() => playing)
 
-	const empty = grayVideo()
+	const empty = new E.Video()
 	await t.throwsAsync(() => empty.play())
 })
 
@@ -302,7 +280,7 @@ const corruptCopy = (name, at) => {
 
 T.test("decode errors", async (t) => {
 	t.timeout(10e3)
-	const broken = grayVideo()
+	const broken = new E.Video()
 	broken.src = corruptCopy('h264.mp4', 0.8)
 	const playing = broken.play()
 	playing.catch(() => {})
@@ -310,7 +288,7 @@ T.test("decode errors", async (t) => {
 	t.equal(broken.error.code, E.MediaError.MEDIA_ERR_DECODE)
 	broken.src = ''
 
-	const damaged = grayVideo()
+	const damaged = new E.Video()
 	damaged.src = corruptCopy('vp9.webm', 0.8)
 	damaged.addEventListener('error', () => { t.fail({ message: "unexpected error event" }) })
 	await damaged.play()
@@ -321,7 +299,7 @@ T.test("decode errors", async (t) => {
 
 T.test("src change", async (t) => {
 	t.timeout(10e3)
-	const video = grayVideo()
+	const video = new E.Video()
 	video.src = fixture('vp9.webm')
 	await video.play()
 	await sleep(300)
@@ -329,7 +307,7 @@ T.test("src change", async (t) => {
 	video.src = fixture('sar.webm')
 	t.equal(video.paused, true)
 	t.equal(video.currentTime, 0)
-	t.equal(video.currentFrame, null)
+	t.equal(picture(video), null)
 	t.equal(video.readyState, video.HAVE_NOTHING)
 	await once(video, 'loadedmetadata')
 	t.equal(events, [ 'emptied', 'loadstart', 'resize', 'loadedmetadata' ])
@@ -339,7 +317,7 @@ T.test("src change", async (t) => {
 
 T.test("preload", async (t) => {
 	t.timeout(10e3)
-	const none = grayVideo()
+	const none = new E.Video()
 	none.preload = 'none'
 	none.src = fixture('vp9.webm')
 	await sleep(100)
@@ -349,15 +327,15 @@ T.test("preload", async (t) => {
 	t.ok(none.readyState >= none.HAVE_FUTURE_DATA)
 	none.src = ''
 
-	const metadata = grayVideo()
+	const metadata = new E.Video()
 	metadata.preload = 'metadata'
 	metadata.src = fixture('vp9.webm')
 	await once(metadata, 'loadedmetadata')
 	await sleep(100)
 	t.equal(metadata.readyState, metadata.HAVE_METADATA)
-	t.equal(metadata.currentFrame, null)
+	t.equal(picture(metadata), null)
 	await metadata.play()
-	t.ok(metadata.currentFrame !== null)
+	t.ok(picture(metadata) !== null)
 	metadata.src = ''
 })
 
@@ -371,10 +349,36 @@ T.test("canPlayType", (t) => {
 	t.equal(video.canPlayType('video/webm; codecs="avc1.42E01E"'), '')
 	t.equal(video.canPlayType('video/x-unknown'), '')
 	t.equal(video.canPlayType('video/mp4; codecs="mp4v.20.8"'), '')
-	const expected = E.decoders.availableCodecs.includes('h264') ? 'probably' : ''
+	const expected = Decoders.availableCodecs.includes('h264') ? 'probably' : ''
 	t.equal(video.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'), expected)
 	const audio = new E.Audio()
-	t.equal(audio.canPlayType('video/webm'), '')
+	t.equal(audio.canPlayType('video/webm'), 'maybe')
 	t.equal(audio.canPlayType('audio/mpeg'), 'maybe')
 	t.equal(audio.canPlayType('audio/ogg; codecs=opus'), 'probably')
+})
+
+T.test("HTMLMediaElement can't be constructed directly", (t) => {
+	t.throws(() => new E.HTMLMediaElement(), TypeError)
+	t.ok(new E.Audio() instanceof E.HTMLMediaElement)
+	t.ok(new E.Video() instanceof E.HTMLMediaElement)
+})
+
+T.test("a video picture follows the clock", async (t) => {
+	t.timeout(10e3)
+	const video = new E.Video()
+	video.src = fixture('vp9.webm')
+	await video.play()
+	await sleep(500)
+	t.equal(video._file._native.attachedTracks().length, 1)
+	let frame = picture(video)
+	while (frame === null) {
+		await sleep(10)
+		frame = picture(video)
+	}
+	for (let i = 0; i < 5; i++) {
+		const expected = Math.floor(video.currentTime * 10)
+		t.ok(Math.abs(frameNumber(picture(video)) - expected) <= 1, { expected, frame: frameNumber(picture(video)) })
+		await sleep(100)
+	}
+	video.src = ''
 })

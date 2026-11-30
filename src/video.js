@@ -28,7 +28,7 @@ class HTMLVideoElement extends HTMLMediaElement {
 	get videoWidth () { return this._readyState >= HAVE_METADATA ? this._videoWidth : 0 }
 	get videoHeight () { return this._readyState >= HAVE_METADATA ? this._videoHeight : 0 }
 
-	get currentFrame () {
+	_readFrame () {
 		this._tick(true)
 		return this._currentFrame
 	}

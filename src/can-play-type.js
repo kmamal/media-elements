@@ -63,9 +63,8 @@ const parseType = (type) => {
 	return { mime: mime.trim().toLowerCase(), codecs }
 }
 
-const canPlayType = (type, options = {}) => {
+const canPlayType = (type) => {
 	const { mime, codecs } = parseType(type)
-	if (options.audioOnly && mime.startsWith('video/')) { return '' }
 	const container = CONTAINERS[mime]
 	if (!container) { return '' }
 

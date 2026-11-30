@@ -1,40 +1,38 @@
 import T from '@kmamal/testing'
 import E from '../src/index.js'
-import { fixture, sleep, once, recordEvents } from './helpers/common.mjs'
+import { fixture, sleep, once, frameNumber, picture, recordEvents } from './helpers/common.mjs'
 
-const sink = ({ sampleRate = 48000, block = 240, latency = 0 } = {}) => {
-	const log = { starts: 0, stops: 0, frames: 0, peak: 0 }
-	const audioOutput = (feed) => {
-		log.starts += 1
-		const reader = E.createFeedPlayer(feed, { sampleRate })
-		const channels = [ new Float32Array(block), new Float32Array(block) ]
-		const start = performance.now()
-		let done = 0
-		const timer = setInterval(() => {
-			const due = Math.floor((performance.now() - start) / 1e3 * sampleRate)
-			while (done + block <= due) {
-				log.frames += reader.readInto(channels, latency)
-				for (const sample of channels[0]) { log.peak = Math.max(log.peak, Math.abs(sample)) }
-				done += block
-			}
-		}, 4)
-		return () => {
-			log.stops += 1
-			clearInterval(timer)
-			reader.close()
+const sink = (element, { sampleRate = 48000, block = 240, latency = 0 } = {}) => {
+	const log = { frames: 0, peak: 0 }
+	const [ track ] = element.captureStream().getAudioTracks()
+	const reader = E.createAudioFeedPlayer(track, { sampleRate })
+	const channels = [ new Float32Array(block), new Float32Array(block) ]
+	let last = performance.now()
+	let due = 0
+	const timer = setInterval(() => {
+		const now = performance.now()
+		due += (now - last) / 1e3 * sampleRate
+		last = now
+		while (due >= block) {
+			log.frames += reader.readInto(channels, latency)
+			for (const sample of channels[0]) { log.peak = Math.max(log.peak, Math.abs(sample)) }
+			due -= block
 		}
+	}, 4)
+	const stop = () => {
+		clearInterval(timer)
+		reader.close()
 	}
-	return { audioOutput, log }
+	return { log, stop }
 }
 
-T.test("audio plays through audioOutput and ends", async (t) => {
+T.test("audio plays through a feed player and ends", async (t) => {
 	t.timeout(10e3)
-	const { audioOutput, log } = sink()
-	const audio = new E.Audio(fixture('sine.wav'), { audioOutput })
+	const audio = new E.Audio(fixture('sine.wav'))
+	const { log, stop } = sink(audio)
 	const events = recordEvents(audio, [ 'play', 'playing', 'pause', 'ended' ])
 	const start = performance.now()
 	await audio.play()
-	t.equal(log.starts, 1)
 	await sleep(500)
 	t.ok(audio.currentTime > 0.35 && audio.currentTime < 0.6, audio.currentTime)
 	await once(audio, 'ended')
@@ -42,51 +40,54 @@ T.test("audio plays through audioOutput and ends", async (t) => {
 	t.ok(elapsed > 950 && elapsed < 1400, { elapsed })
 	t.equal(events, [ 'play', 'playing', 'pause', 'ended' ])
 	t.equal(audio.currentTime, 1)
-	t.equal(log.stops, 1)
 	t.equal(log.frames, 48000)
 	t.ok(log.peak > 0.1)
+	stop()
 	audio.src = ''
 })
 
-T.test("audioOutput follows pause, mute and unload", async (t) => {
-	t.timeout(10e3)
-	const { audioOutput, log } = sink()
-	const audio = new E.Audio(fixture('sine.wav'), { audioOutput })
-	audio.muted = true
-	await audio.play()
-	t.equal(log.starts, 0)
-	await sleep(100)
-	t.ok(audio.currentTime > 0.05)
-	audio.muted = false
-	t.equal(log.starts, 1)
-	await sleep(100)
-	audio.pause()
-	t.equal(log.stops, 1)
-	const held = audio.currentTime
-	await sleep(100)
-	t.equal(audio.currentTime, held)
-	audio.muted = true
-	audio.muted = false
-	t.equal(log.starts, 1)
-	await audio.play()
-	t.equal(log.starts, 2)
-	await sleep(50)
-	t.ok(audio.currentTime >= held)
-	audio.src = ''
-	t.equal(log.stops, 2)
-})
-
-T.test("captureAudio returns one feed that drives the position", async (t) => {
+T.test("a feed player follows pause and mute", async (t) => {
 	t.timeout(10e3)
 	const audio = new E.Audio(fixture('sine.wav'))
-	const feed = audio.captureAudio()
-	t.equal(audio.captureAudio(), feed)
+	const { log, stop } = sink(audio)
+	audio.muted = true
+	await audio.play()
+	await sleep(100)
+	t.ok(audio.currentTime > 0.05)
+	t.equal(log.peak, 0)
+	audio.muted = false
+	await sleep(100)
+	t.ok(log.peak > 0.1)
+	audio.pause()
+	const held = audio.currentTime
+	const frames = log.frames
+	await sleep(100)
+	t.equal(audio.currentTime, held)
+	t.equal(log.frames, frames)
+	await audio.play()
+	await sleep(50)
+	t.ok(audio.currentTime > held)
+	stop()
+	audio.src = ''
+})
+
+T.test("captureStream returns one stream whose feed player drives the position", async (t) => {
+	t.timeout(10e3)
+	const audio = new E.Audio(fixture('sine.wav'))
+	const stream = audio.captureStream()
+	t.equal(audio.captureStream(), stream)
+	const [ feed ] = stream.getAudioTracks()
+	t.ok(feed instanceof E.MediaStreamTrack)
+	t.equal(feed.kind, 'audio')
+	t.equal(feed.currentFrame, null)
+	t.ok(feed.feed instanceof SharedArrayBuffer)
+	t.ok(feed.control instanceof SharedArrayBuffer)
+	const reader = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
 	await audio.play()
 	await sleep(150)
 	t.equal(audio.currentTime, 0)
 	t.equal(audio.ended, false)
 
-	const reader = E.createFeedPlayer(feed, { sampleRate: 44100 })
 	const channels = [ new Float32Array(4410) ]
 	await reader.wait(4410)
 	t.equal(reader.readInto(channels), 4410)
@@ -113,7 +114,7 @@ T.test("captureAudio returns one feed that drives the position", async (t) => {
 	t.equal(audio.currentTime, 1)
 
 	audio.src = fixture('sine.ogg')
-	t.equal(audio.captureAudio(), feed)
+	t.equal(audio.captureStream(), stream)
 	await once(audio, 'canplay')
 	await audio.play()
 	let frames = 0
@@ -127,13 +128,51 @@ T.test("captureAudio returns one feed that drives the position", async (t) => {
 	audio.src = ''
 })
 
+T.test("the clock follows a feed player only while one is open", async (t) => {
+	t.timeout(10e3)
+	const audio = new E.Audio(fixture('sine.wav'))
+	const [ feed ] = audio.captureStream().getAudioTracks()
+	await audio.play()
+	await sleep(150)
+	t.ok(audio.currentTime > 0.1, audio.currentTime)
+
+	const reader = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
+	await sleep(20)
+	const held = audio.currentTime
+	await sleep(150)
+	t.ok(Math.abs(audio.currentTime - held) < 0.02, { held, now: audio.currentTime })
+	const channels = [ new Float32Array(4410) ]
+	await reader.wait(4410)
+	t.equal(reader.readInto(channels), 4410)
+	await sleep(100)
+	t.ok(audio.currentTime > held + 0.07 && audio.currentTime < held + 0.11, { held, now: audio.currentTime })
+
+	reader.close()
+	await sleep(20)
+	const from = audio.currentTime
+	await sleep(150)
+	t.ok(audio.currentTime > from + 0.1, { from, now: audio.currentTime })
+
+	const again = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
+	await sleep(20)
+	const position = audio.currentTime
+	let frames = 0
+	while (!again.ended) {
+		await again.wait(4410)
+		frames += again.readInto(channels)
+	}
+	t.ok(Math.abs(frames / 44100 - (1 - position)) < 0.05, { frames, position })
+	again.close()
+	audio.src = ''
+})
+
 T.test("a looping feed wraps the position", async (t) => {
 	t.timeout(10e3)
 	const audio = new E.Audio(fixture('sine.wav'))
 	audio.loop = true
-	const feed = audio.captureAudio()
+	const [ feed ] = audio.captureStream().getAudioTracks()
+	const reader = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
 	await audio.play()
-	const reader = E.createFeedPlayer(feed, { sampleRate: 44100 })
 	const channels = [ new Float32Array(4410) ]
 	let played = 0
 	while (played < 44100 * 1.5) {
@@ -150,8 +189,8 @@ T.test("a looping feed wraps the position", async (t) => {
 
 T.test("a video without sound is paced by its audio output", async (t) => {
 	t.timeout(10e3)
-	const { audioOutput, log } = sink({ latency: 0.05 })
-	const video = new E.Video({ videoOutput: { format: 'gray' }, audioOutput })
+	const video = new E.Video()
+	const { log, stop } = sink(video, { latency: 0.05 })
 	video.src = fixture('vp9.webm')
 	await video.play()
 	await sleep(1000)
@@ -160,31 +199,56 @@ T.test("a video without sound is paced by its audio output", async (t) => {
 	t.equal(video.currentTime, 2)
 	t.equal(log.frames, 96000)
 	t.equal(log.peak, 0)
-	t.equal(log.stops, 1)
-	video.src = ''
-})
-
-T.test("a muted video never hands out its feed", async (t) => {
-	t.timeout(10e3)
-	const { audioOutput, log } = sink()
-	const video = new E.Video({ videoOutput: { format: 'gray' }, audioOutput })
-	video.muted = true
-	video.src = fixture('late-video.webm')
-	await video.play()
-	await once(video, 'ended')
-	t.equal(log.starts, 0)
+	stop()
 	video.src = ''
 })
 
 T.test("an audio track is padded to the video", async (t) => {
 	t.timeout(10e3)
-	const { audioOutput, log } = sink()
-	const video = new E.Video({ videoOutput: { format: 'gray' }, audioOutput })
+	const video = new E.Video()
+	const { log, stop } = sink(video)
 	video.src = fixture('short-audio.webm')
 	await video.play()
 	await once(video, 'ended')
 	t.equal(video.currentTime, 2)
 	t.ok(Math.abs(log.frames - 96000) < 480, log.frames)
 	t.ok(log.peak > 0.1)
+	stop()
+	video.src = ''
+})
+
+T.test("a video decodes its picture and its sound", async (t) => {
+	t.timeout(10e3)
+	const video = new E.Video()
+	const { log, stop } = sink(video)
+	video.src = fixture('short-audio.webm')
+	await video.play()
+	await sleep(300)
+	t.equal(video._file._native.attachedTracks().length, 2)
+	await once(video, 'ended')
+	t.equal(video.currentTime, 2)
+	t.ok(Math.abs(log.frames - 96000) < 480, log.frames)
+	stop()
+	video.src = ''
+})
+
+T.test("a video picture follows its audio feed", async (t) => {
+	t.timeout(10e3)
+	const video = new E.Video()
+	const { stop } = sink(video, { latency: 0.05 })
+	video.src = fixture('vp9.webm')
+	await video.play()
+	await sleep(500)
+	let frame = picture(video)
+	while (frame === null) {
+		await sleep(10)
+		frame = picture(video)
+	}
+	for (let i = 0; i < 5; i++) {
+		const expected = Math.floor(video.currentTime * 10)
+		t.ok(Math.abs(frameNumber(picture(video)) - expected) <= 1, { expected, frame: frameNumber(picture(video)) })
+		await sleep(100)
+	}
+	stop()
 	video.src = ''
 })

@@ -4,7 +4,9 @@ const { queueTask, defineEventHandlers } = require('./events')
 const { TimeRanges, addRange } = require('./time-ranges')
 const { defaultResolve, NetworkLoader } = require('./loader')
 const { canPlayType } = require('./can-play-type')
-const { Control } = require('./feed-player')
+const { Control, watchControl } = require('./feed-player')
+const { MediaStream, MediaStreamTrack } = require('./stream')
+const { VideoControl, watchVideoControl } = require('./feed-sampler')
 
 const HAVE_NOTHING = 0
 const HAVE_METADATA = 1
@@ -26,25 +28,18 @@ const FEED_MIN_DELAY = 0.005
 const feeds = new FinalizationRegistry((feed) => { feed.destroy() })
 
 const releaseSource = (source) => {
-	const { stopOutput, reader, file, loader } = source
-	source.stopOutput = null
+	const { reader, file, loader } = source
 	source.reader = null
 	source.file = null
 	source.loader = null
-	if (stopOutput !== null) {
-		try {
-			stopOutput()
-		}
-		catch (error) {
-			queueTask(() => { throw error })
-		}
-	}
 	reader?.close()
 	file?.close()
 	loader?.close()
 }
 
 const sources = new FinalizationRegistry(releaseSource)
+
+const pictureOf = (ref) => () => ref.deref()?._readFrame() ?? null
 
 const EVENTS = [
 	'abort',
@@ -80,36 +75,20 @@ const checkRate = (value, name) => {
 
 const wallNow = () => performance.now() / 1e3
 
-const normalizeVideoOutput = (videoOutput) => {
-	if (videoOutput === false) { return false }
-	if (videoOutput === undefined) { return { format: 'rgba' } }
-	if (typeof videoOutput !== 'object') { throw new TypeError("videoOutput must be an object or false") }
-	const format = videoOutput.format ?? 'rgba'
-	if (![ 'rgba', 'yuv420p', 'gray' ].includes(format)) { throw new TypeError(`invalid videoOutput format: ${format}`) }
-	const { width, height } = videoOutput
-	if ((width === undefined) !== (height === undefined)) { throw new TypeError("videoOutput needs both width and height, or neither") }
-	if (width !== undefined && !(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0)) {
-		throw new TypeError("videoOutput width and height must be positive integers")
-	}
-	return { format, width, height }
-}
-
 const normalizeOptions = (options = {}) => {
 	if (options === null || typeof options !== 'object') { throw new TypeError("options must be an object") }
-	const { resolve, fetch, audioOutput } = options
+	const { resolve, fetch } = options
 	if (resolve !== undefined && typeof resolve !== 'function') { throw new TypeError("resolve must be a function") }
 	if (fetch !== undefined && typeof fetch !== 'function') { throw new TypeError("fetch must be a function") }
-	if (audioOutput !== undefined && typeof audioOutput !== 'function') { throw new TypeError("audioOutput must be a function") }
 	return {
 		resolve: resolve ?? defaultResolve,
 		fetch: fetch ?? ((...args) => globalThis.fetch(...args)),
-		audioOutput: audioOutput ?? null,
-		videoOutput: normalizeVideoOutput(options.videoOutput),
 	}
 }
 
 class HTMLMediaElement extends EventTarget {
 	constructor (options) {
+		if (new.target === HTMLMediaElement) { throw new TypeError('Illegal constructor') }
 		super()
 		this._options = normalizeOptions(options)
 		this._isVideo = false
@@ -161,7 +140,10 @@ class HTMLMediaElement extends EventTarget {
 		this._audioTrack = null
 		this._feed = null
 		this._control = null
-		this._audio = null
+		this._videoFeed = null
+		this._videoControl = null
+		this._videoAttached = false
+		this._stream = null
 		this._heard = { generation: -1, segment: -1, time: 0 }
 		this._feedOut = false
 		this._attachedFile = null
@@ -177,13 +159,10 @@ class HTMLMediaElement extends EventTarget {
 	get _loader () { return this._source?.loader ?? null }
 	set _loader (loader) { this._hold('loader', loader) }
 
-	get _stopOutput () { return this._source?.stopOutput ?? null }
-	set _stopOutput (stop) { this._hold('stopOutput', stop) }
-
 	_hold (key, value) {
 		if (this._source === null) {
 			if (value === null) { return }
-			this._source = { stopOutput: null, reader: null, file: null, loader: null }
+			this._source = { reader: null, file: null, loader: null }
 			sources.register(this, this._source, this)
 		}
 		this._source[key] = value
@@ -221,7 +200,6 @@ class HTMLMediaElement extends EventTarget {
 		this._muted = muted
 		this._applyTransport()
 		this._fire('volumechange')
-		if (!muted) { this._startOutput() }
 	}
 
 	get defaultMuted () { return this._defaultMuted }
@@ -320,7 +298,7 @@ class HTMLMediaElement extends EventTarget {
 	getStartDate () { return new Date(NaN) }
 
 	canPlayType (type) {
-		return canPlayType(type, { audioOnly: !this._isVideo })
+		return canPlayType(type)
 	}
 
 	_fire (type) {
@@ -349,21 +327,94 @@ class HTMLMediaElement extends EventTarget {
 		if (!this._paused && this._file !== null) { this._runStart = this.currentTime }
 	}
 
-	captureAudio () {
+	captureStream () {
 		if (this._feed === null) {
 			this._feed = Decoders.createAudioFeed()
 			feeds.register(this, this._feed)
 			this._control = new Control()
-			this._audio = Object.freeze({ feed: this._feed.buffer, control: this._control.buffer })
+			watchControl(new WeakRef(this), this._control)
+			const tracks = [ new MediaStreamTrack({ kind: 'audio', feed: this._feed.buffer, control: this._control.buffer }) ]
+			if (this._isVideo) {
+				this._videoControl = new VideoControl()
+				if (this._reader !== null) { this._videoControl.hold() }
+				watchVideoControl(new WeakRef(this), this._videoControl)
+				tracks.push(new MediaStreamTrack({
+					kind: 'video',
+					feed: this._ensureVideoFeed().buffer,
+					control: this._videoControl.buffer,
+					picture: pictureOf(new WeakRef(this)),
+				}))
+			}
+			this._stream = new MediaStream(tracks)
 			this._applyTransport()
 		}
-		if (!this._feedOut) {
-			this._clockTime = this._position()
-			this._clockWall = wallNow()
-			this._feedOut = true
+		return this._stream
+	}
+
+	_onReaders () {
+		const read = this._control.read()
+		if (read === this._feedOut) { return }
+		this._reanchor()
+		this._feedOut = read
+		if (read) {
 			this._attachFeed()
 		}
-		return this._audio
+		else if (this._attachedFile !== null) {
+			this._attachedFile = null
+			this._feed.detach()
+		}
+		this._tick()
+	}
+
+	_ensureVideoFeed () {
+		if (this._videoFeed === null) {
+			this._videoFeed = Decoders.createVideoFeed()
+			feeds.register(this, this._videoFeed)
+		}
+		return this._videoFeed
+	}
+
+	_openSampler () {
+		if (this._videoControl !== null && !this._videoControl.hold()) { return false }
+		this._reader = Decoders.createVideoFeedSampler(this._ensureVideoFeed(), {
+			format: 'rgba',
+			width: this._videoTrack.displayWidth,
+			height: this._videoTrack.displayHeight,
+			frames: VIDEO_FRAMES,
+		})
+		return true
+	}
+
+	_attachVideo (late) {
+		if (this._videoAttached || !this._decoding || !this._videoTrack) { return }
+		this._videoAttached = true
+		this._videoTrack.attachFeed(this._ensureVideoFeed())
+		if (!late || this._usesFeed()) { return }
+		const time = this._position()
+		if (time > EPSILON) { this._segment = this._file.seek(time) }
+	}
+
+	_onVideoWant () {
+		if (!this._videoControl.wanted()) {
+			if (!this._videoAttached) { return }
+			if (this._reader === null && this._openSampler()) { this._tick() }
+			return
+		}
+		this._attachVideo(true)
+		const reader = this._reader
+		this._reader = null
+		reader?.close()
+		this._videoControl.unhold()
+		if (reader === null) { return }
+		this._waitingForFrames = false
+		this._waited = null
+		this._currentFrame = null
+		if (this._stalled) { this._unstall() }
+		this._onFirstData()
+		if (this._seeking) {
+			queueTask(() => { this._finishSeek() })
+		}
+		this._tick()
 	}
 
 	_applyTransport () {
@@ -395,36 +446,8 @@ class HTMLMediaElement extends EventTarget {
 		this._attachedFile = file
 		const track = this._audioTrack
 		this._generation = track?.decodable ? track.attachFeed(this._feed) : file.attachSilentFeed(this._feed)
-		if (this._reader !== null || this._clockTime > EPSILON) {
+		if (this._videoAttached || this._clockTime > EPSILON) {
 			this._segment = file.seek(this._clockTime)
-		}
-	}
-
-	_startOutput () {
-		const { audioOutput } = this._options
-		if (audioOutput === null || this._stopOutput !== null || this._muted || this._paused) { return }
-		const audio = this.captureAudio()
-		this._stopOutput = () => {}
-		let stop
-		try {
-			stop = audioOutput(audio)
-		}
-		catch (error) {
-			queueTask(() => { throw error })
-			return
-		}
-		if (typeof stop === 'function') { this._stopOutput = stop }
-	}
-
-	_endOutput () {
-		const stop = this._stopOutput
-		if (stop === null) { return }
-		this._stopOutput = null
-		try {
-			stop()
-		}
-		catch (error) {
-			queueTask(() => { throw error })
 		}
 	}
 
@@ -520,7 +543,6 @@ class HTMLMediaElement extends EventTarget {
 		this._fire('ended')
 		this._reanchor()
 		this._applyTransport()
-		this._endOutput()
 	}
 
 	_fail (code, message) {
@@ -533,13 +555,13 @@ class HTMLMediaElement extends EventTarget {
 	}
 
 	_closeSource () {
-		this._endOutput()
 		this._attachedFile = null
 		this._audioTrack = null
 		this._clearTimer()
 		this._reader?.close()
 		this._reader = null
 		this._videoTrack = null
+		this._videoAttached = false
 		this._waitingForFrames = false
 		this._waited = null
 		this._decoding = false
@@ -691,7 +713,7 @@ class HTMLMediaElement extends EventTarget {
 	}
 
 	_selectTracks (file) {
-		const videoTrack = this._isVideo && this._options.videoOutput !== false
+		const videoTrack = this._isVideo
 			? file.tracks.find((track) => track.type === 'video') ?? null
 			: null
 		const audioTrack = file.tracks.find((track) => track.type === 'audio') ?? null
@@ -747,18 +769,12 @@ class HTMLMediaElement extends EventTarget {
 		this._decoding = true
 
 		if (this._videoTrack) {
-			const output = this._options.videoOutput
-			const feed = Decoders.createVideoFeed()
-			this._reader = Decoders.createVideoFeedSampler(feed, {
-				format: output.format,
-				width: output.width ?? this._videoTrack.displayWidth,
-				height: output.height ?? this._videoTrack.displayHeight,
-				frames: VIDEO_FRAMES,
-			})
-			this._videoTrack.attachFeed(feed)
-			feed.destroy()
-			this._tick()
-			return
+			const opened = this._openSampler()
+			this._attachVideo(false)
+			if (opened) {
+				this._tick()
+				return
+			}
 		}
 
 		this._onFirstData()
@@ -811,7 +827,6 @@ class HTMLMediaElement extends EventTarget {
 		this._startRun()
 		this._fire('play')
 		this._applyTransport()
-		this._startOutput()
 		this._reanchor()
 		if (this._readyState >= HAVE_FUTURE_DATA) { this._fire('playing') }
 		this._onPlay()
@@ -836,7 +851,6 @@ class HTMLMediaElement extends EventTarget {
 			const position = this._heardPosition()
 			if (this._feedSegment(position) >= this._segment) { this._clockTime = position.time }
 		}
-		this._endOutput()
 		this._endRun()
 		this._reanchor()
 		this._fire('timeupdate')
@@ -932,13 +946,7 @@ class HTMLMediaElement extends EventTarget {
 				this._readyState = HAVE_CURRENT_DATA
 				this._fire('waiting')
 			}
-			else if (this._stalled && (covers || ended)) {
-				this._stalled = false
-				this._readyState = HAVE_ENOUGH_DATA
-				this._reanchor()
-				this._fire('canplay')
-				if (!this._paused) { this._fire('playing') }
-			}
+			else if (this._stalled && (covers || ended)) { this._unstall() }
 		}
 
 		if (!this._paused && !this._seeking && Math.abs(time - this._lastTimeUpdate) >= TIMEUPDATE_INTERVAL) {
@@ -947,6 +955,14 @@ class HTMLMediaElement extends EventTarget {
 		}
 
 		this._schedule()
+	}
+
+	_unstall () {
+		this._stalled = false
+		this._readyState = HAVE_ENOUGH_DATA
+		this._reanchor()
+		this._fire('canplay')
+		if (!this._paused) { this._fire('playing') }
 	}
 
 	_schedule () {

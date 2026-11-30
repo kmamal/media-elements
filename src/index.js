@@ -1,10 +1,11 @@
-const decoders = require('@kmamal/media-decoders')
 const { HTMLMediaElement } = require('./element')
 const { HTMLAudioElement } = require('./audio')
 const { HTMLVideoElement } = require('./video')
 const { MediaError } = require('./errors')
 const { TimeRanges } = require('./time-ranges')
-const { createFeedPlayer } = require('./feed-player')
+const { MediaStream, MediaStreamTrack } = require('./stream')
+const { createAudioFeedPlayer } = require('./feed-player')
+const { createVideoFeedSampler } = require('./feed-sampler')
 
 class Audio extends HTMLAudioElement {}
 
@@ -16,8 +17,10 @@ module.exports = {
 	HTMLVideoElement,
 	MediaError,
 	TimeRanges,
+	MediaStream,
+	MediaStreamTrack,
 	Audio,
 	Video,
-	createFeedPlayer,
-	decoders,
+	createAudioFeedPlayer,
+	createVideoFeedSampler,
 }
