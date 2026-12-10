@@ -6,7 +6,6 @@ const { defaultResolve, NetworkLoader } = require('./loader')
 const { canPlayType } = require('./can-play-type')
 const { Control, watchControl } = require('./feed-player')
 const { MediaStream, MediaStreamTrack } = require('./stream')
-const { VideoControl, watchVideoControl } = require('./feed-sampler')
 
 const HAVE_NOTHING = 0
 const HAVE_METADATA = 1
@@ -141,7 +140,6 @@ class HTMLMediaElement extends EventTarget {
 		this._feed = null
 		this._control = null
 		this._videoFeed = null
-		this._videoControl = null
 		this._videoAttached = false
 		this._stream = null
 		this._heard = { generation: -1, segment: -1, time: 0 }
@@ -264,7 +262,11 @@ class HTMLMediaElement extends EventTarget {
 
 	get duration () { return this._duration }
 
-	get currentTime () { return this._position() }
+	get currentTime () {
+		this._syncReaders(true)
+		return this._position()
+	}
+
 	set currentTime (value) {
 		const time = checkFinite(value, 'currentTime')
 		if (this._readyState === HAVE_NOTHING) { return }
@@ -335,13 +337,9 @@ class HTMLMediaElement extends EventTarget {
 			watchControl(new WeakRef(this), this._control)
 			const tracks = [ new MediaStreamTrack({ kind: 'audio', feed: this._feed.buffer, control: this._control.buffer }) ]
 			if (this._isVideo) {
-				this._videoControl = new VideoControl()
-				if (this._reader !== null) { this._videoControl.hold() }
-				watchVideoControl(new WeakRef(this), this._videoControl)
 				tracks.push(new MediaStreamTrack({
 					kind: 'video',
 					feed: this._ensureVideoFeed().buffer,
-					control: this._videoControl.buffer,
 					picture: pictureOf(new WeakRef(this)),
 				}))
 			}
@@ -351,8 +349,11 @@ class HTMLMediaElement extends EventTarget {
 		return this._stream
 	}
 
-	_onReaders () {
-		const read = this._control.read()
+	_syncReaders (fromGetter = false) {
+		if (this._control !== null) { this._onReaders(this._control.readers() > 0, fromGetter) }
+	}
+
+	_onReaders (read, fromGetter = false) {
 		if (read === this._feedOut) { return }
 		this._reanchor()
 		this._feedOut = read
@@ -363,7 +364,7 @@ class HTMLMediaElement extends EventTarget {
 			this._attachedFile = null
 			this._feed.detach()
 		}
-		this._tick()
+		this._tick(fromGetter)
 	}
 
 	_ensureVideoFeed () {
@@ -375,46 +376,12 @@ class HTMLMediaElement extends EventTarget {
 	}
 
 	_openSampler () {
-		if (this._videoControl !== null && !this._videoControl.hold()) { return false }
 		this._reader = Decoders.createVideoFeedSampler(this._ensureVideoFeed(), {
 			format: 'rgba',
 			width: this._videoTrack.displayWidth,
 			height: this._videoTrack.displayHeight,
 			frames: VIDEO_FRAMES,
 		})
-		return true
-	}
-
-	_attachVideo (late) {
-		if (this._videoAttached || !this._decoding || !this._videoTrack) { return }
-		this._videoAttached = true
-		this._videoTrack.attachFeed(this._ensureVideoFeed())
-		if (!late || this._usesFeed()) { return }
-		const time = this._position()
-		if (time > EPSILON) { this._segment = this._file.seek(time) }
-	}
-
-	_onVideoWant () {
-		if (!this._videoControl.wanted()) {
-			if (!this._videoAttached) { return }
-			if (this._reader === null && this._openSampler()) { this._tick() }
-			return
-		}
-		this._attachVideo(true)
-		const reader = this._reader
-		this._reader = null
-		reader?.close()
-		this._videoControl.unhold()
-		if (reader === null) { return }
-		this._waitingForFrames = false
-		this._waited = null
-		this._currentFrame = null
-		if (this._stalled) { this._unstall() }
-		this._onFirstData()
-		if (this._seeking) {
-			queueTask(() => { this._finishSeek() })
-		}
-		this._tick()
 	}
 
 	_applyTransport () {
@@ -769,12 +736,11 @@ class HTMLMediaElement extends EventTarget {
 		this._decoding = true
 
 		if (this._videoTrack) {
-			const opened = this._openSampler()
-			this._attachVideo(false)
-			if (opened) {
-				this._tick()
-				return
-			}
+			this._openSampler()
+			this._videoAttached = true
+			this._videoTrack.attachFeed(this._ensureVideoFeed())
+			this._tick()
+			return
 		}
 
 		this._onFirstData()
@@ -920,6 +886,7 @@ class HTMLMediaElement extends EventTarget {
 
 	_tick (fromGetter = false) {
 		if (this._file === null) { return }
+		this._syncReaders(fromGetter)
 
 		const time = this._advanceClock()
 

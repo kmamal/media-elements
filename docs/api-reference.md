@@ -31,6 +31,7 @@ To see the picture, do one of the following:
   - [class MediaStream](#class-mediastream)
   - [class MediaStreamTrack](#class-mediastreamtrack)
   - [createAudioFeedPlayer(track[, options])](#createaudiofeedplayertrack-options)
+  - [reserveAudioFeedPlayer(track)](#reserveaudiofeedplayertrack)
   - [createVideoFeedSampler(track, options)](#createvideofeedsamplertrack-options)
 
 ## API
@@ -145,40 +146,56 @@ Works like [`MediaStreamTrack` in the browser](https://developer.mozilla.org/en-
 
 Opens the sound of an element on any thread and returns a player for it.
 `track` is the element's audio track, or a `{ feed, control }` object with its buffers, since a track can't be posted to another thread but its buffers can.
-`options` are those of the decoder's `createAudioFeedReader()`, such as `sampleRate`.
+`options` are those of the decoder's `createAudioFeedReader()`, such as `sampleRate` and `primary`, as well as:
+
+- `reserved`, which takes over a reservation from `reserveAudioFeedPlayer()` instead of opening a new player.
+- `applyVolume`, which is `true` by default, and when `false` makes the player ignore the element's `volume` and `muted`, as a captured stream does in the browser, so that it can apply `player.gain` itself.
+
 A player made from a feed alone, `createAudioFeedPlayer({ feed })`, where `feed` is a decoder feed or its `buffer`, plays it at full volume and normal speed.
 
-While a feed player is open, `currentTime` follows what the player has played, so the element only advances while something reads the sound.
+Any number of feed players can be open on an element at once, up to the decoder's limit of readers per feed, and each one hears the same sound.
+While a feed player is open, `currentTime` follows what the feed's primary reader has played, so the element only advances while something reads the sound.
+The primary reader is the earliest player opened with the `primary` option, which `@kmamal/audio` uses for the default output, and otherwise the earliest open player.
 While none is open, the element keeps time with the wall clock.
-A player that opens during playback starts at the current position, and when the last player closes, the element goes back to the wall clock from where the player left off.
+A player that opens during playback starts at the current position, after the sound that the other players have already buffered, and when the last player closes, the element goes back to the wall clock from where the players left off.
+A player that stops reading while others go on stops being primary, and once its buffer is full, its oldest sound is dropped instead of holding up the others.
 
 - `player.readInto(channels[, latency])` fills one `Float32Array` per channel and returns how many frames came from the file, like the decoder's `audioFeedReader.readInto()`.
   The blocks come with seeks and loops, and the player applies the element's `playbackRate`, `volume`, `muted` and pause to them.
-  `latency` is the time in seconds from now until the block will be heard, so that `currentTime` matches what is heard.
+  `latency` is the time in seconds from now until the block will be heard, so that `currentTime` matches what is heard, and only the primary player's latency counts.
   A change of `volume` or `muted` ramps linearly over the next block, so that it doesn't click, while a pause silences the next block at once.
 - `player.wait([frames])` resolves when the next `readInto()` can fill `frames` frames, for a reader that isn't tied to real time.
   It also resolves at once while the element is paused, and it follows changes of `playbackRate` while it waits.
-- `player.close()` closes the player, so that another one can open on the feed.
+- `player.close()` closes the player, without disturbing the other players on the feed.
   A pending `wait()` resolves, and later calls to `readInto()` throw, like the decoder's.
 - `player.sampleRate`, `player.channels`, `player.ended` and `player.closed` are those of the decoder's feed reader.
+- `player.gain` is the element's current `volume`, or `0` while it is `muted`, whether or not the player applies it.
+
+### `reserveAudioFeedPlayer(track)`
+
+Counts a player as open before it is created, for a player that another thread will create later.
+The element follows the feed clock from then on, so it waits for that player instead of running ahead on the wall clock.
+Create the player with the `reserved` option to take over the reservation, and close it as usual.
+`track` is the element's audio track or a `{ feed, control }` object, and a track without a `control` has nothing to reserve.
 
 ### `createVideoFeedSampler(track, options)`
 
 Opens the picture of an element on any thread and returns a sampler for it.
-`track` is the element's video track, or a `{ feed, control }` object with its buffers.
+`track` is the element's video track, or a `{ feed }` object with its buffer.
 `options` are those of the decoder's `createVideoFeedSampler()`: a `format` of `rgba`, `yuv420p` or `gray`, and a `width` and `height`.
-A sampler made from a feed alone, `createVideoFeedSampler({ feed }, options)`, reads it directly, without handing it over from an element.
 
 - `sampler.at(position)` returns `{ frame, ended }` for a position, like the decoder's `videoFeedSampler.at()`.
   Pass it the position of the sound being heard, from the decoder's `getAudioPosition(audioTrack.feed[, lagFrames])`, to keep the picture in sync with the sound.
   The picture only advances while the sound is read, since that is what moves the element's clock.
 - `sampler.wait(position[, options])` resolves once `at(position)` returns its final frame, like the decoder's `videoFeedSampler.wait()`.
 - `sampler.release(frame)` and `sampler.close()` are those of the decoder's sampler.
-  Closing it lets the video track show `currentFrame` again, or another sampler open on the feed.
 - `sampler.format`, `sampler.width`, `sampler.height`, `sampler.ended`, `sampler.error` and `sampler.closed` describe the sampler.
 
-The sampler opens once the element has let go of the feed, and until then `at()` returns no frame and `wait()` waits for it.
-Each handover starts decoding again at the last frame shown, so the new side shows that same frame, even while the element is paused.
+Up to `7` samplers can be open on one element at a time, next to the video track's `currentFrame`, which keeps working while they are open.
+Opening one more throws an error with the code `'ERR_FEED_BUSY'`.
+The element decodes each frame once and scales it for each of them.
+It decodes only as far ahead as the sampler that is furthest behind has room for, so a sampler that is open but not being read holds up the others and `currentFrame`.
+A sampler that opens starts decoding again at the earliest frame shown, so it shows the same frame as the others, even while the element is paused.
 While the sound keeps playing, the segment stays the same.
-When the sound's reader changes as well, for example when a new feed player opens, the file seeks into a new segment, and the picture is missing until the sound of that segment is heard.
+When the sound's readers change as well, for example when a feed player opens after the last one has closed, the file seeks into a new segment, and the picture is missing until the sound of that segment is heard.
 A video without sound has no position to sample at.

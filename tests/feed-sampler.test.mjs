@@ -34,14 +34,14 @@ T.test("only video elements capture a video track", (t) => {
 	const [ track ] = stream.getVideoTracks()
 	t.equal(track.kind, 'video')
 	t.ok(track.feed instanceof SharedArrayBuffer)
-	t.ok(track.control instanceof SharedArrayBuffer)
+	t.equal(track.control, null)
 	t.equal(stream.getAudioTracks().length, 1)
 	t.throws(() => E.createVideoFeedSampler(track, { format: 'bgr', width: 64, height: 48 }))
 	t.throws(() => E.createVideoFeedSampler(track, { format: 'gray' }))
 	t.throws(() => E.createVideoFeedSampler(new E.MediaStreamTrack({ kind: 'video' }), OPTIONS))
 })
 
-T.test("the element hands its picture over to a feed sampler", async (t) => {
+T.test("a feed sampler reads the picture while the element shows it too", async (t) => {
 	t.timeout(10e3)
 	const video = new E.Video()
 	video.src = fixture('vp9.webm')
@@ -53,19 +53,19 @@ T.test("the element hands its picture over to a feed sampler", async (t) => {
 
 	const sampler = E.createVideoFeedSampler(videoTrack, OPTIONS)
 	const player = E.createAudioFeedPlayer(audioTrack, { sampleRate: 48000 })
-	t.equal(sampler.at({ time: 0 }).frame, null)
 	await video.play()
 	await play(player, 0.5)
 	const first = await sample(sampler, player, audioTrack.feed)
 	t.equal(first.frame.width, 64)
 	t.ok(Math.abs(frameNumber(first.frame) - first.expected) <= 1, `${frameNumber(first.frame)} ${first.expected}`)
-	t.equal(picture(video), null)
+	t.ok(Math.abs(frameNumber(picture(video)) - first.expected) <= 1, `${frameNumber(picture(video))} ${first.expected}`)
 
 	video.currentTime = 1.5
 	await once(video, 'seeked')
 	await play(player, 0.1)
 	const { frame } = await sample(sampler, player, audioTrack.feed)
 	t.ok(frameNumber(frame) >= 15, frameNumber(frame))
+	t.ok(frameNumber(picture(video)) >= 15, frameNumber(picture(video)))
 
 	sampler.close()
 	t.ok(sampler.closed)
@@ -75,6 +75,38 @@ T.test("the element hands its picture over to a feed sampler", async (t) => {
 	t.ok(picture(video) !== null)
 	t.ok(Math.abs(frameNumber(picture(video)) - Math.floor(video.currentTime * 10)) <= 1)
 
+	player.close()
+	video.src = ''
+})
+
+T.test("two feed samplers read one element at once", async (t) => {
+	t.timeout(10e3)
+	const video = new E.Video()
+	video.src = fixture('vp9.webm')
+	const stream = video.captureStream()
+	const [ audioTrack ] = stream.getAudioTracks()
+	const [ videoTrack ] = stream.getVideoTracks()
+	await once(video, 'canplaythrough')
+	const gray = E.createVideoFeedSampler(videoTrack, OPTIONS)
+	const yuv = E.createVideoFeedSampler(videoTrack, { format: 'yuv420p', width: 32, height: 16 })
+	const player = E.createAudioFeedPlayer(audioTrack, { sampleRate: 48000 })
+	await video.play()
+	await play(player, 0.5)
+	const position = M.getAudioPosition(audioTrack.feed)
+	await Promise.all([ gray.wait(position), yuv.wait(position) ])
+	const { frame } = gray.at(position)
+	const other = yuv.at(position).frame
+	t.equal(frame.segment, position.segment)
+	t.equal(other.width, 32)
+	t.equal(other.format, 'yuv420p')
+	t.equal(frameNumber(other), frameNumber(frame))
+	t.ok(Math.abs(frameNumber(frame) - Math.floor(position.time * 10)) <= 1, `${frameNumber(frame)} ${position.time}`)
+
+	gray.close()
+	await play(player, 0.3)
+	const later = await sample(yuv, player, audioTrack.feed)
+	t.ok(Math.abs(frameNumber(later.frame) - later.expected) <= 1, `${frameNumber(later.frame)} ${later.expected}`)
+	yuv.close()
 	player.close()
 	video.src = ''
 })
@@ -93,7 +125,7 @@ T.test("a feed sampler follows the element across sources", async (t) => {
 		await play(player, 0.3)
 		const { frame, expected } = await sample(sampler, player, audioTrack.feed)
 		t.ok(Math.abs(frameNumber(frame) - expected) <= 1, `${name} ${frameNumber(frame)} ${expected}`)
-		t.equal(picture(video), null)
+		t.ok(Math.abs(frameNumber(picture(video)) - expected) <= 1, `${name} ${frameNumber(picture(video))} ${expected}`)
 	}
 	sampler.close()
 	player.close()
@@ -144,7 +176,7 @@ T.test("a feed sampler reads the picture on a worker thread", async (t) => {
 		eval: true,
 		workerData: {
 			audio: { feed: audioTrack.feed, control: audioTrack.control },
-			video: { feed: videoTrack.feed, control: videoTrack.control },
+			video: { feed: videoTrack.feed },
 		},
 	})
 	const { value, time } = await new Promise((resolve) => { worker.once('message', resolve) })
@@ -157,7 +189,7 @@ T.test("a feed sampler reads the picture on a worker thread", async (t) => {
 	video.src = ''
 })
 
-T.test("the picture is handed over while the element is paused", async (t) => {
+T.test("a feed sampler that opens while the element is paused shows the same frame", async (t) => {
 	t.timeout(10e3)
 	const video = new E.Video()
 	video.src = fixture('vp9.webm')

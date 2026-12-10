@@ -3,7 +3,7 @@ import Fs from 'node:fs'
 import { Worker } from 'node:worker_threads'
 import E from '../src/index.js'
 import M from '@kmamal/media-decoders'
-import { Control } from '../src/feed-player.js'
+import { Control, watchControl } from '../src/feed-player.js'
 import { root, fixture, sleep } from './helpers/common.mjs'
 
 const near = (a, b, epsilon) => Math.abs(a - b) <= epsilon
@@ -206,6 +206,72 @@ T.test("the element follows a feed player on a worker thread", async (t) => {
 	audio.src = ''
 })
 
+T.test("the element sees a player close while it handles the open", async (t) => {
+	const control = new Control()
+	const seen = []
+	const element = {
+		_onReaders (open) {
+			seen.push(open)
+			if (open) { control.addReaders(-1) }
+		},
+	}
+	watchControl(new WeakRef(element), control)
+	control.addReaders(1)
+	await sleep(20)
+	t.equal(seen.join(), 'true,false')
+})
+
+T.test("a reserved feed player holds the element until another thread opens it", async (t) => {
+	t.timeout(10e3)
+	const audio = new E.Audio(fixture('sine.wav'))
+	const [ track ] = audio.captureStream().getAudioTracks()
+	E.reserveAudioFeedPlayer(track)
+	await audio.play()
+	await sleep(100)
+	t.equal(audio.currentTime, 0)
+	const script = `
+		const { workerData, parentPort } = require('node:worker_threads')
+		const E = require(${JSON.stringify(`${root}/src/index.js`)})
+		const player = E.createAudioFeedPlayer(workerData.feed, { sampleRate: 44100, reserved: true })
+		const channels = [ new Float32Array(4410) ]
+		player.wait(4410).then(() => {
+			parentPort.postMessage(player.readInto(channels))
+		})
+		parentPort.once('message', () => {
+			player.close()
+			parentPort.postMessage('closed')
+		})
+	`
+	const worker = new Worker(script, { eval: true, workerData: { feed: { feed: track.feed, control: track.control } } })
+	t.equal(await new Promise((resolve) => { worker.once('message', resolve) }), 4410)
+	await sleep(200)
+	t.ok(near(audio.currentTime, 0.1, 1e-9), audio.currentTime)
+	worker.postMessage('close')
+	await new Promise((resolve) => { worker.once('message', resolve) })
+	await sleep(20)
+	const from = audio.currentTime
+	await sleep(100)
+	t.ok(audio.currentTime > from + 0.07, { from, now: audio.currentTime })
+	await worker.terminate()
+	audio.src = ''
+})
+
+T.test("a playing element stops its clock as soon as a player is reserved", async (t) => {
+	t.timeout(10e3)
+	const audio = new E.Audio(fixture('sine.wav'))
+	const [ track ] = audio.captureStream().getAudioTracks()
+	await audio.play()
+	await sleep(50)
+	E.reserveAudioFeedPlayer(track)
+	const from = audio.currentTime
+	const until = performance.now() + 100
+	let spins = 0
+	while (performance.now() < until) { spins++ }
+	t.ok(spins > 0)
+	t.equal(audio.currentTime, from)
+	audio.src = ''
+})
+
 T.test("closing a feed player ends its wait", async (t) => {
 	t.timeout(10e3)
 	const bytes = sine(10)
@@ -232,4 +298,76 @@ T.test("closing a feed player ends its wait", async (t) => {
 	t.throwsWith(() => player.readInto([ new Float32Array(128) ]), (error) => { t.equal(error.code, 'ERR_READER_CLOSED') })
 	file.close()
 	source.close()
+})
+
+T.test("several feed players on one feed hear the same sound", async (t) => {
+	t.timeout(10e3)
+	const expected = await reference()
+	const audio = new E.Audio(fixture('sine.wav'))
+	const [ feed ] = audio.captureStream().getAudioTracks()
+	const first = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
+	const second = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
+	await audio.play()
+	t.equal(maxDifference(await read(first, 4096), expected.subarray(0, 4096)), 0)
+	t.equal(maxDifference(await read(second, 4096), expected.subarray(0, 4096)), 0)
+	first.close()
+	second.close()
+	audio.src = ''
+})
+
+T.test("a feed player with applyVolume false plays at full volume", async (t) => {
+	t.timeout(10e3)
+	const expected = await reference()
+	const audio = new E.Audio(fixture('sine.wav'))
+	audio.muted = true
+	const [ feed ] = audio.captureStream().getAudioTracks()
+	const muted = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
+	const full = E.createAudioFeedPlayer(feed, { sampleRate: 44100, applyVolume: false })
+	await audio.play()
+	t.ok((await read(muted, 2048)).subarray(1024).every((x) => x === 0))
+	t.equal(full.gain, 0)
+	t.equal(maxDifference(await read(full, 2048), expected.subarray(0, 2048)), 0)
+	audio.muted = false
+	audio.volume = 0.25
+	t.equal(full.gain, 0.25)
+	await read(full, 1024)
+	t.equal(maxDifference(await read(full, 1024), expected.subarray(3072, 4096)), 0)
+	muted.close()
+	full.close()
+	audio.src = ''
+})
+
+T.test("the element's clock follows the primary feed player", async (t) => {
+	t.timeout(10e3)
+	const audio = new E.Audio(fixture('sine.wav'))
+	const [ feed ] = audio.captureStream().getAudioTracks()
+	const other = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
+	const main = E.createAudioFeedPlayer(feed, { sampleRate: 44100, primary: true })
+	await audio.play()
+	await read(main, 4410, 0.05)
+	await read(other, 4410)
+	t.ok(main._reader.primary)
+	await sleep(100)
+	t.ok(audio.currentTime > 0.03 && audio.currentTime < 0.09, audio.currentTime)
+	other.close()
+	main.close()
+	audio.src = ''
+})
+
+T.test("closing one feed player leaves the others playing", async (t) => {
+	t.timeout(10e3)
+	const expected = await reference()
+	const audio = new E.Audio(fixture('sine.wav'))
+	const [ feed ] = audio.captureStream().getAudioTracks()
+	const first = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
+	const second = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
+	await audio.play()
+	await read(first, 4410)
+	await read(second, 4410)
+	first.close()
+	t.equal(maxDifference(await read(second, 4410), expected.subarray(4410, 8820)), 0)
+	await sleep(200)
+	t.ok(near(audio.currentTime, 0.2, 1e-9), audio.currentTime)
+	second.close()
+	audio.src = ''
 })

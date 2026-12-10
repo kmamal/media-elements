@@ -6,7 +6,7 @@ Uses FFmpeg for decoding via [`@kmamal/media-decoders`](https://github.com/kmama
 An element plays a file, but produces no sound or picture by itself.
 Both are read through the `MediaStream` of its `captureStream()`, as described in the [overview](https://github.com/kmamal/media-elements/tree/main/docs/api-reference.md#overview).
 
-Supported formats are the ones that the installed [`@kmamal/media-decoders`](https://github.com/kmamal/media-decoders) can read. See also that package's section on [patented codecs](https://github.com/kmamal/media-decoders#patented-codecs)
+Supported formats are the ones that the installed [`@kmamal/media-decoders`](https://github.com/kmamal/media-decoders) can read. See also that package's section on [patented codecs](https://github.com/kmamal/media-decoders#patented-codecs).
 
 ## Installation
 

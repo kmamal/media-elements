@@ -205,12 +205,19 @@ export interface AudioFeedPlayer {
 	readonly channels: number
 	readonly ended: boolean
 	readonly closed: boolean
+	readonly gain: number
 	readInto (channels: Float32Array[], latency?: number): number
 	wait (frames?: number): Promise<void>
 	close (): void
 }
 
-export function createAudioFeedPlayer (audio: MediaStreamTrack | { feed: AudioFeed | SharedArrayBuffer, control?: SharedArrayBuffer }, options?: AudioFeedReaderOptions): AudioFeedPlayer
+export interface AudioFeedPlayerOptions extends AudioFeedReaderOptions {
+	reserved?: boolean
+	applyVolume?: boolean
+}
+
+export function createAudioFeedPlayer (audio: MediaStreamTrack | { feed: AudioFeed | SharedArrayBuffer, control?: SharedArrayBuffer }, options?: AudioFeedPlayerOptions): AudioFeedPlayer
+export function reserveAudioFeedPlayer (audio: MediaStreamTrack | { feed?: AudioFeed | SharedArrayBuffer, control?: SharedArrayBuffer }): void
 
 export interface VideoFeedSampler {
 	readonly format: FrameFormat
@@ -225,4 +232,4 @@ export interface VideoFeedSampler {
 	close (): void
 }
 
-export function createVideoFeedSampler (video: MediaStreamTrack | { feed: VideoFeed | SharedArrayBuffer, control?: SharedArrayBuffer }, options: VideoFeedReaderOptions): VideoFeedSampler
+export function createVideoFeedSampler (video: MediaStreamTrack | { feed: VideoFeed | SharedArrayBuffer }, options: VideoFeedReaderOptions): VideoFeedSampler

@@ -73,15 +73,15 @@ class Control {
 
 	wake () { Atomics.notify(this._ints, ELEMENT_SEQ) }
 
-	read () { return Atomics.load(this._ints, READERS) > 0 }
+	readers () { return Atomics.load(this._ints, READERS) }
 
 	addReaders (delta) {
 		Atomics.add(this._ints, READERS, delta)
 		Atomics.notify(this._ints, READERS)
 	}
 
-	readersChanged () {
-		const result = Atomics.waitAsync(this._ints, READERS, Atomics.load(this._ints, READERS))
+	readersChanged (readers) {
+		const result = Atomics.waitAsync(this._ints, READERS, readers)
 		return result.async ? result.value : Promise.resolve()
 	}
 
@@ -111,17 +111,23 @@ class AudioFeedPlayer {
 	constructor (audio, options) {
 		if (audio === null || typeof audio !== 'object') { throw new TypeError("audio must be a MediaStreamTrack or an object") }
 		if (audio.feed === null) { throw new TypeError("the track has no feed") }
+		const { reserved = false, applyVolume = true, ...rest } = options ?? {}
 		const control = new Control(audio.control ?? undefined)
-		this._reader = Decoders.createAudioFeedReader(audio.feed, options)
+		this._reader = Decoders.createAudioFeedReader(audio.feed, rest)
 		this._control = control
+		this._applyVolume = applyVolume
 		this.sampleRate = this._reader.sampleRate
 		this._reading = true
-		control.addReaders(1)
+		if (!reserved) { control.addReaders(1) }
 	}
 
 	get channels () { return this._reader.channels }
 	get ended () { return this._reader.ended }
 	get closed () { return this._reader.closed }
+	get gain () {
+		const { volume, muted } = this._control.transport()
+		return muted ? 0 : volume
+	}
 
 	readInto (channels, latency = 0) {
 		const { volume, muted, paused, rate } = this._control.transport()
@@ -129,8 +135,9 @@ class AudioFeedPlayer {
 			for (const channel of channels) { channel.fill(0) }
 			return 0
 		}
-		const written = this._reader.readInto(channels, { rate, gain: muted ? 0 : volume })
-		if (written > 0) { this._control.setRead(latency + written / this.sampleRate, this.sampleRate, rate) }
+		const gain = !this._applyVolume ? 1 : muted ? 0 : volume
+		const written = this._reader.readInto(channels, { rate, gain })
+		if (written > 0 && this._reader.primary) { this._control.setRead(latency + written / this.sampleRate, this.sampleRate, rate) }
 		return written
 	}
 
@@ -165,19 +172,27 @@ class AudioFeedPlayer {
 	}
 }
 
-const watchControl = (ref, control) => {
-	control.readersChanged().then(() => {
+const watchControl = (ref, control, readers = 0) => {
+	control.readersChanged(readers).then(() => {
 		const element = ref.deref()
 		if (element === undefined) { return }
-		element._onReaders()
-		watchControl(ref, control)
+		const current = control.readers()
+		element._onReaders(current > 0)
+		watchControl(ref, control, current)
 	})
 }
 
 const createAudioFeedPlayer = (audio, options) => new AudioFeedPlayer(audio, options)
 
+const reserveAudioFeedPlayer = (audio) => {
+	if (audio === null || typeof audio !== 'object') { throw new TypeError("audio must be a MediaStreamTrack or an object") }
+	if (audio.control === null || audio.control === undefined) { return }
+	new Control(audio.control).addReaders(1)
+}
+
 module.exports = {
 	Control,
 	watchControl,
 	createAudioFeedPlayer,
+	reserveAudioFeedPlayer,
 }
