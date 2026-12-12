@@ -12,7 +12,7 @@ export interface MediaTrackSettings {
 }
 
 export class MediaStreamTrack extends EventTarget {
-	constructor (init?: { kind?: string, label?: string, source?: any, settings?: MediaTrackSettings, feed?: SharedArrayBuffer | null, control?: SharedArrayBuffer | null })
+	constructor (init?: { kind?: string, label?: string, source?: any, settings?: MediaTrackSettings, constraints?: Record<string, any>, feed?: SharedArrayBuffer | null, control?: SharedArrayBuffer | null })
 	readonly contentHint: string
 	readonly id: string
 	readonly kind: string
@@ -103,7 +103,7 @@ export class HTMLMediaElement extends EventTarget {
 
 	src: string
 	readonly currentSrc: string
-	srcObject: null
+	srcObject: MediaStream | null
 	autoplay: boolean
 	loop: boolean
 	muted: boolean

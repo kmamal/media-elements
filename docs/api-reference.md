@@ -7,7 +7,7 @@ But they produce no image or sound by themselves.
 To see or hear an element, read it through the [`MediaStream`](#class-mediastream) that [`captureStream()`](#capturestream) returns.
 
 To hear the sound, do one of the following:
-- Give the stream to `playMediaStream()` of [`@kmamal/audio`](https://github.com/kmamal/audio), or use the `Audio` and `Video` of that package, which play through the default output on `play()`.
+- Use the `Audio` and `Video` of [`@kmamal/audio`](https://github.com/kmamal/audio), which play through the default output on `play()`, or connect the element to an `AudioContext` of that package with `createMediaElementSource()` or `createMediaStreamSource()`, as in browsers.
 - Give the audio track to a [feed player](#createaudiofeedplayertrack-options), on any thread, and send the blocks it reads to a sink of your choice.
 
 To see the picture, do one of the following:
@@ -86,7 +86,9 @@ Works like [`HTMLMediaElement` in the browser](https://developer.mozilla.org/en-
 - There is no page to unload the element.
   Setting `src` to `''` or calling `load()` closes the file and its download at once, and an element that is no longer referenced closes them when it is garbage collected.
   A playing element is kept alive until it pauses or ends, as in browsers.
-- `srcObject` only accepts `null`.
+- `srcObject` plays the first live audio track of its `MediaStream` that has a `feed`, picked when it loads.
+  Video tracks are not shown, tracks added to the stream later are not played, and the element does not fire `ended` when the track ends.
+  As in Chrome, `playbackRate` has no effect on a stream, and setting `currentTime` does nothing.
 - `play()` is never blocked by an autoplay policy.
 - `preservesPitch` has no effect, so changing `playbackRate` changes the pitch.
 - `canPlayType()` answers from the installed decoders: `maybe` for a supported container, and `probably` when its `codecs` are supported too.
@@ -140,7 +142,7 @@ Works like [`MediaStream` in the browser](https://developer.mozilla.org/en-US/do
 
 Works like [`MediaStreamTrack` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamTrack) with the following exceptions:
 
-- `applyConstraints()` does nothing, `getCapabilities()` and `getConstraints()` are empty, and `muted` is always `false`.
+- `applyConstraints()` does nothing, `getCapabilities()` is empty, `getConstraints()` returns the `constraints` the track was constructed with, and `muted` is always `false`.
 
 ### `createAudioFeedPlayer(track[, options])`
 

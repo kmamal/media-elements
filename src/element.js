@@ -6,6 +6,7 @@ const { defaultResolve, NetworkLoader } = require('./loader')
 const { canPlayType } = require('./can-play-type')
 const { Control, watchControl } = require('./feed-player')
 const { MediaStream, MediaStreamTrack } = require('./stream')
+const { StreamPump } = require('./stream-pump')
 
 const HAVE_NOTHING = 0
 const HAVE_METADATA = 1
@@ -93,6 +94,8 @@ class HTMLMediaElement extends EventTarget {
 		this._isVideo = false
 
 		this._src = ''
+		this._srcObject = null
+		this._pump = null
 		this._currentSrc = ''
 		this._autoplay = false
 		this._loop = false
@@ -174,9 +177,11 @@ class HTMLMediaElement extends EventTarget {
 
 	get currentSrc () { return this._currentSrc }
 
-	get srcObject () { return null }
+	get srcObject () { return this._srcObject }
 	set srcObject (value) {
-		if (value !== null) { throw notSupportedError("srcObject is not supported") }
+		if (value !== null && !(value instanceof MediaStream)) { throw new TypeError("srcObject must be a MediaStream or null") }
+		this._srcObject = value
+		this.load()
 	}
 
 	get autoplay () { return this._autoplay }
@@ -239,7 +244,7 @@ class HTMLMediaElement extends EventTarget {
 	set preload (value) {
 		const preload = String(value).toLowerCase()
 		this._preload = [ 'none', 'metadata', 'auto' ].includes(preload) ? preload : 'auto'
-		if (this._preload !== 'none' && this._file === null && this._loader === null && this._networkState === NETWORK_IDLE && this._src !== '') {
+		if (this._preload !== 'none' && this._file === null && this._loader === null && this._networkState === NETWORK_IDLE && this._src !== '' && this._srcObject === null) {
 			this._startLoading(this._loadId)
 		}
 		else if (this._preload === 'auto') {
@@ -269,7 +274,7 @@ class HTMLMediaElement extends EventTarget {
 
 	set currentTime (value) {
 		const time = checkFinite(value, 'currentTime')
-		if (this._readyState === HAVE_NOTHING) { return }
+		if (this._readyState === HAVE_NOTHING || this._srcObject !== null) { return }
 		this._seek(time)
 	}
 
@@ -326,7 +331,7 @@ class HTMLMediaElement extends EventTarget {
 	}
 
 	_startRun () {
-		if (!this._paused && this._file !== null) { this._runStart = this.currentTime }
+		if (!this._paused && this._hasMedia()) { this._runStart = this.currentTime }
 	}
 
 	captureStream () {
@@ -359,11 +364,13 @@ class HTMLMediaElement extends EventTarget {
 		this._feedOut = read
 		if (read) {
 			this._attachFeed()
+			this._updatePump()
 		}
 		else if (this._attachedFile !== null) {
 			this._attachedFile = null
 			this._feed.detach()
 		}
+		else { this._updatePump() }
 		this._tick(fromGetter)
 	}
 
@@ -386,7 +393,7 @@ class HTMLMediaElement extends EventTarget {
 
 	_applyTransport () {
 		if (this._feed === null) { return }
-		const rate = this._playbackRate
+		const rate = this._rate()
 		this._control.setTransport({
 			volume: this._volume,
 			muted: this._muted,
@@ -395,7 +402,9 @@ class HTMLMediaElement extends EventTarget {
 		})
 	}
 
-	_transportPaused () { return this._paused || this._ended || this._playbackRate === 0 }
+	_transportPaused () { return this._paused || this._ended || this._rate() === 0 }
+
+	_rate () { return this._srcObject === null ? this._playbackRate : 1 }
 
 	_heardPosition () {
 		const lag = this._transportPaused() ? 0 : this._control.lagFrames()
@@ -417,6 +426,19 @@ class HTMLMediaElement extends EventTarget {
 			this._segment = file.seek(this._clockTime)
 		}
 	}
+
+	_updatePump () {
+		const wanted = this._feedOut && this._srcObject !== null && this._networkState === NETWORK_IDLE
+		if (wanted === (this._pump !== null)) { return }
+		if (wanted) {
+			this._pump = new StreamPump(this._feed, this._srcObject)
+			return
+		}
+		this._pump.close()
+		this._pump = null
+	}
+
+	_hasMedia () { return this._file !== null || this._srcObject !== null && this._readyState >= HAVE_METADATA }
 
 	_usesFeed () { return this._feedOut && this._file !== null }
 
@@ -456,7 +478,7 @@ class HTMLMediaElement extends EventTarget {
 	_position () {
 		if (this._usesFeed()) { return this._feedPosition() }
 		if (!this._clockRunning) { return this._clockTime }
-		return this._clockTime + (wallNow() - this._clockWall) * this._playbackRate
+		return this._clockTime + (wallNow() - this._clockWall) * this._rate()
 	}
 
 	_shouldRun () {
@@ -522,6 +544,8 @@ class HTMLMediaElement extends EventTarget {
 	}
 
 	_closeSource () {
+		this._pump?.close()
+		this._pump = null
 		this._attachedFile = null
 		this._audioTrack = null
 		this._clearTimer()
@@ -581,6 +605,14 @@ class HTMLMediaElement extends EventTarget {
 			this._fire('timeupdate')
 		}
 
+		if (this._srcObject !== null) {
+			this._currentSrc = ''
+			this._networkState = NETWORK_LOADING
+			this._fire('loadstart')
+			queueTask(() => { this._onStream(loadId) })
+			return
+		}
+
 		if (this._src === '') {
 			this._currentSrc = ''
 			this._networkState = NETWORK_EMPTY
@@ -601,6 +633,18 @@ class HTMLMediaElement extends EventTarget {
 	}
 
 	_onUnload () {}
+
+	_onStream (loadId) {
+		if (loadId !== this._loadId) { return }
+		this._duration = Infinity
+		this._networkState = NETWORK_IDLE
+		this._readyState = HAVE_METADATA
+		this._fire('durationchange')
+		this._onMetadata()
+		this._fire('loadedmetadata')
+		this._updatePump()
+		this._onFirstData()
+	}
 
 	_startLoading (loadId) {
 		this._networkState = NETWORK_LOADING
@@ -767,11 +811,11 @@ class HTMLMediaElement extends EventTarget {
 		if (this._error && this._error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) {
 			return Promise.reject(notSupportedError(this._error.message))
 		}
-		if (this._src === '') {
+		if (this._src === '' && this._srcObject === null) {
 			return Promise.reject(notSupportedError("the media element has no source"))
 		}
 
-		if (this._networkState === NETWORK_IDLE && this._file === null && this._loader === null) {
+		if (this._networkState === NETWORK_IDLE && this._file === null && this._loader === null && this._srcObject === null) {
 			this._startLoading(this._loadId)
 		}
 
@@ -806,7 +850,7 @@ class HTMLMediaElement extends EventTarget {
 			const error = abortError("The play() request was interrupted by a call to pause()")
 			for (const { reject } of this._pendingPlay.splice(0)) { reject(error) }
 		}
-		if (this._networkState === NETWORK_IDLE && this._file === null && this._loader === null && this._src !== '') {
+		if (this._networkState === NETWORK_IDLE && this._file === null && this._loader === null && this._src !== '' && this._srcObject === null) {
 			this._startLoading(this._loadId)
 		}
 		if (this._paused) { return }
@@ -885,7 +929,7 @@ class HTMLMediaElement extends EventTarget {
 	}
 
 	_tick (fromGetter = false) {
-		if (this._file === null) { return }
+		if (!this._hasMedia()) { return }
 		this._syncReaders(fromGetter)
 
 		const time = this._advanceClock()
@@ -934,7 +978,7 @@ class HTMLMediaElement extends EventTarget {
 
 	_schedule () {
 		this._clearTimer()
-		if (this._file === null || !this._clockRunning) { return }
+		if (!this._hasMedia() || !this._clockRunning) { return }
 
 		const time = this._position()
 		let delay = Math.max(0, this._lastTimeUpdate + TIMEUPDATE_INTERVAL - time)
@@ -948,7 +992,7 @@ class HTMLMediaElement extends EventTarget {
 
 		if (this._usesFeed()) { delay = Math.max(delay, FEED_MIN_DELAY) }
 
-		const rate = this._playbackRate > 0 ? this._playbackRate : 1
+		const rate = this._rate() > 0 ? this._rate() : 1
 		this._timer = setTimeout(() => {
 			this._timer = null
 			this._tick()

@@ -30,3 +30,14 @@ T.test("media stream tracks", (t) => {
 	t.equal(bare.control, null)
 	t.throws(() => E.createAudioFeedPlayer(bare))
 })
+
+T.test("media stream tracks keep their constraints", (t) => {
+	const constraints = { channelCount: { ideal: 2 }, advanced: [ { deviceId: 'a' } ] }
+	const track = new E.MediaStreamTrack({ constraints })
+	const got = track.getConstraints()
+	t.equal(got, constraints)
+	got.channelCount.ideal = 3
+	t.equal(track.getConstraints(), constraints)
+	t.equal(track.clone().getConstraints(), constraints)
+	t.equal(new E.MediaStreamTrack().getConstraints(), {})
+})

@@ -2,13 +2,14 @@ const { randomUUID } = require('node:crypto')
 const { defineEventHandlers } = require('./events')
 
 class MediaStreamTrack extends EventTarget {
-	constructor ({ kind = 'audio', label = '', source = null, settings = {}, feed = null, control = null, picture = null, id = randomUUID() } = {}) {
+	constructor ({ kind = 'audio', label = '', source = null, settings = {}, constraints = {}, feed = null, control = null, picture = null, id = randomUUID() } = {}) {
 		super()
 		this._id = id
 		this._kind = kind
 		this._label = label
 		this._source = source
 		this._settings = settings
+		this._constraints = constraints
 		this._feed = feed
 		this._control = control
 		this._picture = picture
@@ -42,6 +43,7 @@ class MediaStreamTrack extends EventTarget {
 			label: this._label,
 			source: this._source,
 			settings: this._settings,
+			constraints: this._constraints,
 			feed: this._feed,
 			control: this._control,
 			picture: this._picture,
@@ -57,7 +59,7 @@ class MediaStreamTrack extends EventTarget {
 
 	getSettings () { return { ...this._settings } }
 	getCapabilities () { return {} }
-	getConstraints () { return {} }
+	getConstraints () { return structuredClone(this._constraints) }
 	applyConstraints () { return Promise.resolve() }
 }
 
