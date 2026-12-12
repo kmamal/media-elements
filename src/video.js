@@ -1,16 +1,19 @@
-const { HTMLMediaElement, HAVE_METADATA, wallNow } = require('./element')
-const { queueTask } = require('./events')
+const { HTMLMediaElement, HAVE_METADATA } = require('./element')
+const { VideoPresenter } = require('./video-presenter')
+const { defineEventHandlers } = require('./webidl')
+const { notSupportedError } = require('./errors')
 
 class HTMLVideoElement extends HTMLMediaElement {
 	constructor (options) {
 		super(options)
-		this._isVideo = true
+		this._audio.essential = false
+		this._video = new VideoPresenter(this)
+		this._outputs.push(this._video)
 		this._width = 0
 		this._height = 0
 		this._poster = ''
 		this._playsInline = false
-		this._videoWidth = 0
-		this._videoHeight = 0
+		this._disablePictureInPicture = false
 	}
 
 	get width () { return this._width }
@@ -25,74 +28,40 @@ class HTMLVideoElement extends HTMLMediaElement {
 	get playsInline () { return this._playsInline }
 	set playsInline (value) { this._playsInline = Boolean(value) }
 
-	get videoWidth () { return this._readyState >= HAVE_METADATA ? this._videoWidth : 0 }
-	get videoHeight () { return this._readyState >= HAVE_METADATA ? this._videoHeight : 0 }
+	get disablePictureInPicture () { return this._disablePictureInPicture }
+	set disablePictureInPicture (value) { this._disablePictureInPicture = Boolean(value) }
+
+	requestPictureInPicture () {
+		return Promise.reject(notSupportedError("Picture-in-Picture is not supported"))
+	}
+
+	get videoWidth () { return this._readyState >= HAVE_METADATA ? this._video.width : 0 }
+	get videoHeight () { return this._readyState >= HAVE_METADATA ? this._video.height : 0 }
 
 	_readFrame () {
-		this._tick(true)
-		return this._currentFrame
+		this._refresh()
+		return this._video.frame
 	}
 
 	requestVideoFrameCallback (callback) {
 		if (typeof callback !== 'function') { throw new TypeError("callback must be a function") }
-		const id = this._nextFrameCallbackId++
-		this._frameCallbacks.set(id, callback)
-		return id
+		return this._video.requestCallback(callback)
 	}
 
 	cancelVideoFrameCallback (id) {
-		this._frameCallbacks.delete(id)
+		this._video.cancelCallback(id)
 	}
 
 	getVideoPlaybackQuality () {
 		return {
 			creationTime: performance.now(),
-			totalVideoFrames: this._presentedFrames,
+			totalVideoFrames: this._video.presentedFrames,
 			droppedVideoFrames: 0,
 			corruptedVideoFrames: 0,
 		}
 	}
-
-	_onUnload () {
-		this._videoWidth = 0
-		this._videoHeight = 0
-	}
-
-	_onMetadata () {
-		const track = this._videoTrack
-		if (!track) { return }
-		this._videoWidth = track.displayWidth
-		this._videoHeight = track.displayHeight
-		this._fire('resize')
-	}
-
-	_onPresent (frame, fromGetter) {
-		if (this._frameCallbacks.size === 0) { return }
-		const callbacks = [ ...this._frameCallbacks.values() ]
-		this._frameCallbacks.clear()
-		const now = wallNow() * 1e3
-		const metadata = {
-			presentationTime: now,
-			expectedDisplayTime: now,
-			width: frame.width,
-			height: frame.height,
-			mediaTime: frame.timestamp,
-			presentedFrames: this._presentedFrames,
-			processingDuration: 0,
-		}
-		const run = () => {
-			for (const callback of callbacks) {
-				try {
-					callback(now, metadata)
-				}
-				catch (error) {
-					queueTask(() => { throw error })
-				}
-			}
-		}
-		if (fromGetter) { queueTask(run) }
-		else { run() }
-	}
 }
+
+defineEventHandlers(HTMLVideoElement.prototype, [ 'enterpictureinpicture', 'leavepictureinpicture' ])
 
 module.exports = { HTMLVideoElement }

@@ -1,4 +1,5 @@
-const { indexSizeError, toUnsignedLong } = require('./errors')
+const { indexSizeError } = require('./errors')
+const { toUnsignedLong } = require('./webidl')
 
 class TimeRanges {
 	constructor (ranges) {
@@ -34,7 +35,45 @@ const addRange = (ranges, start, end) => {
 	ranges.push(...merged)
 }
 
+class PlayedRanges {
+	constructor () { this.reset() }
+
+	reset () {
+		this._ranges = []
+		this._start = null
+	}
+
+	get running () { return this._start !== null }
+
+	start (time) { this._start = time }
+
+	end (time, duration) {
+		if (this._start === null) { return }
+		this._add(this._ranges, time, duration)
+		this._start = null
+	}
+
+	snapshot (now, duration) {
+		const ranges = this._ranges.map((range) => [ ...range ])
+		this._add(ranges, now, duration)
+		return new TimeRanges(ranges)
+	}
+
+	_add (ranges, now, duration) {
+		const start = this._start
+		if (start === null) { return }
+		if (now < start) {
+			addRange(ranges, start, duration)
+			addRange(ranges, 0, now)
+		}
+		else {
+			addRange(ranges, start, now)
+		}
+	}
+}
+
 module.exports = {
 	TimeRanges,
+	PlayedRanges,
 	addRange,
 }

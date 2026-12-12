@@ -30,6 +30,7 @@ To see the picture, do one of the following:
   - [class TimeRanges](#class-timeranges)
   - [class MediaStream](#class-mediastream)
   - [class MediaStreamTrack](#class-mediastreamtrack)
+  - [endMediaStreamTrack(track)](#endmediastreamtracktrack)
   - [createAudioFeedPlayer(track[, options])](#createaudiofeedplayertrack-options)
   - [reserveAudioFeedPlayer(track)](#reserveaudiofeedplayertrack)
   - [createVideoFeedSampler(track, options)](#createvideofeedsamplertrack-options)
@@ -90,14 +91,17 @@ Works like [`HTMLMediaElement` in the browser](https://developer.mozilla.org/en-
   Video tracks are not shown, tracks added to the stream later are not played, and the element does not fire `ended` when the track ends.
   As in Chrome, `playbackRate` has no effect on a stream, and setting `currentTime` does nothing.
 - `play()` is never blocked by an autoplay policy.
-- `preservesPitch` has no effect, so changing `playbackRate` changes the pitch.
+- `preservesPitch` time-stretches the sound with WSOLA, which holds back about 50ms of it, so a seek or a change of `playbackRate` while it is on is heard about 50ms later.
 - `canPlayType()` answers from the installed decoders: `maybe` for a supported container, and `probably` when its `codecs` are supported too.
 - `buffered`, `seekable`, `preload`, `networkState` and `readyState` reflect how the source is loaded:
   - A local file is opened by path, so it is always seekable, and it is read on the decoder's thread without passing through JS.
   - Other sources are requested with `Range: bytes=0-`.
     A 206 response makes the whole file seekable, and a seek outside the downloaded part starts a new request at that offset.
     A 200 response is a stream that is kept as it downloads, so only the downloaded part is seekable, and a seek past it waits for the download.
+  - `preload = 'metadata'`, the default for a `Video`, loads the same as `'auto'`, the default for an `Audio`: it decodes the first frame and keeps downloading.
 - `controls` is always `false`, and `crossOrigin` and `defaultMuted` are stored but have no effect.
+- Remote playback is not supported: `remote.state` is always `'disconnected'`, `remote.watchAvailability()` and `remote.prompt()` reject with a `NotSupportedError`, and `disableRemotePlayback` is stored but has no effect.
+- There is no encrypted media, so the `encrypted` and `waitingforkey` events never fire.
 - `fastSeek()` is the same as setting `currentTime`.
 - `audioTracks`, `videoTracks`, `textTracks`, `addTextTrack()`, `sinkId`, `setSinkId()`, `mediaKeys` and `setMediaKeys()` are missing.
 
@@ -123,6 +127,7 @@ Works like [`HTMLVideoElement` in the browser](https://developer.mozilla.org/en-
 - `requestVideoFrameCallback()` runs its callbacks when a new frame is presented, and `presentationTime` and `expectedDisplayTime` in their metadata are both the time of presentation.
 - `getVideoPlaybackQuality()` counts the presented frames, and always reports `0` dropped and corrupted frames.
 - `width`, `height`, `poster` and `playsInline` are stored but have no effect.
+- Picture-in-Picture is not supported: `requestPictureInPicture()` rejects with a `NotSupportedError`, `disablePictureInPicture` is stored but has no effect, and the `enterpictureinpicture` and `leavepictureinpicture` events never fire.
 
 ## `class MediaError`
 
@@ -142,7 +147,15 @@ Works like [`MediaStream` in the browser](https://developer.mozilla.org/en-US/do
 
 Works like [`MediaStreamTrack` in the browser](https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamTrack) with the following exceptions:
 
+- A disabled video track gives black frames from `currentFrame` and a stopped one gives `null`, but a [feed sampler](#createvideofeedsamplertrack-options) keeps reading the picture either way.
 - `applyConstraints()` does nothing, `getCapabilities()` is empty, `getConstraints()` returns the `constraints` the track was constructed with, and `muted` is always `false`.
+- The constructor takes an `init` object, so that other packages can make tracks for their own sources: `kind`, `label`, `settings` (an object, or a function that returns one), `constraints`, the `feed` and `control` buffers, a `picture` function that returns the current frame, and the initial `enabled` and `readyState`.
+- The `source` in `init` is told about the track's life: its `onTrackAdded(track)` is called when the track is constructed or cloned, and its `onTrackStopped(track)` when `stop()` is called.
+
+### `endMediaStreamTrack(track)`
+
+Ends a track from its source's side, as when a device goes away: the track's `readyState` becomes `'ended'` and it fires `ended`.
+Returns `false` if the track had already ended.
 
 ### `createAudioFeedPlayer(track[, options])`
 
@@ -169,6 +182,8 @@ A player that stops reading while others go on stops being primary, and once its
 - `player.wait([frames])` resolves when the next `readInto()` can fill `frames` frames, for a reader that isn't tied to real time.
   It also resolves at once while the element is paused, and it follows changes of `playbackRate` while it waits.
 - `player.close()` closes the player, without disturbing the other players on the feed.
+
+A player made from a track gives silence while the track is disabled or stopped, but one made from its `{ feed, control }` buffers can't see the track, so it keeps playing.
   A pending `wait()` resolves, and later calls to `readInto()` throw, like the decoder's.
 - `player.sampleRate`, `player.channels`, `player.ended` and `player.closed` are those of the decoder's feed reader.
 - `player.gain` is the element's current `volume`, or `0` while it is `muted`, whether or not the player applies it.

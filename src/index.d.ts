@@ -11,8 +11,26 @@ export interface MediaTrackSettings {
 	[key: string]: any
 }
 
+export interface MediaStreamTrackSource {
+	onTrackAdded? (track: MediaStreamTrack): void
+	onTrackStopped? (track: MediaStreamTrack): void
+}
+
+export interface MediaStreamTrackInit {
+	kind?: string
+	label?: string
+	source?: MediaStreamTrackSource | null
+	settings?: MediaTrackSettings | (() => MediaTrackSettings)
+	constraints?: Record<string, any>
+	feed?: SharedArrayBuffer | null
+	control?: SharedArrayBuffer | null
+	picture?: (() => VideoFrame | null) | null
+	enabled?: boolean
+	readyState?: MediaStreamTrackState
+}
+
 export class MediaStreamTrack extends EventTarget {
-	constructor (init?: { kind?: string, label?: string, source?: any, settings?: MediaTrackSettings, constraints?: Record<string, any>, feed?: SharedArrayBuffer | null, control?: SharedArrayBuffer | null })
+	constructor (init?: MediaStreamTrackInit)
 	readonly contentHint: string
 	readonly id: string
 	readonly kind: string
@@ -35,8 +53,10 @@ export class MediaStreamTrack extends EventTarget {
 	stop (): void
 }
 
+export function endMediaStreamTrack (track: MediaStreamTrack): boolean
+
 export class MediaStream extends EventTarget {
-	constructor (init?: MediaStream | MediaStreamTrack[])
+	constructor (init?: MediaStream | Iterable<MediaStreamTrack>)
 	readonly active: boolean
 	readonly id: string
 	onaddtrack: ((this: MediaStream, event: Event) => any) | null
@@ -115,6 +135,8 @@ export class HTMLMediaElement extends EventTarget {
 	preload: '' | 'none' | 'metadata' | 'auto'
 	crossOrigin: string | null
 	controls: boolean
+	readonly remote: RemotePlayback
+	disableRemotePlayback: boolean
 
 	readonly paused: boolean
 	readonly ended: boolean
@@ -141,6 +163,7 @@ export class HTMLMediaElement extends EventTarget {
 	oncanplaythrough: EventHandler
 	ondurationchange: EventHandler
 	onemptied: EventHandler
+	onencrypted: EventHandler
 	onended: EventHandler
 	onerror: EventHandler
 	onloadeddata: EventHandler
@@ -159,6 +182,18 @@ export class HTMLMediaElement extends EventTarget {
 	ontimeupdate: EventHandler
 	onvolumechange: EventHandler
 	onwaiting: EventHandler
+	onwaitingforkey: EventHandler
+}
+
+export interface RemotePlayback extends EventTarget {
+	readonly state: 'disconnected'
+	watchAvailability (callback: (available: boolean) => void): Promise<number>
+	cancelWatchAvailability (id?: number): Promise<void>
+	prompt (): Promise<void>
+
+	onconnecting: EventHandler
+	onconnect: EventHandler
+	ondisconnect: EventHandler
 }
 
 export class HTMLAudioElement extends HTMLMediaElement {
@@ -189,11 +224,16 @@ export class HTMLVideoElement extends HTMLMediaElement {
 	height: number
 	poster: string
 	playsInline: boolean
+	disablePictureInPicture: boolean
 	readonly videoWidth: number
 	readonly videoHeight: number
 	requestVideoFrameCallback (callback: (now: number, metadata: VideoFrameCallbackMetadata) => void): number
 	cancelVideoFrameCallback (id: number): void
 	getVideoPlaybackQuality (): VideoPlaybackQuality
+	requestPictureInPicture (): Promise<never>
+
+	onenterpictureinpicture: EventHandler
+	onleavepictureinpicture: EventHandler
 }
 
 export class Audio extends HTMLAudioElement {}

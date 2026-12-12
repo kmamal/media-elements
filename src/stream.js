@@ -1,8 +1,8 @@
 const { randomUUID } = require('node:crypto')
-const { defineEventHandlers } = require('./events')
+const { defineEventHandlers } = require('./webidl')
 
 class MediaStreamTrack extends EventTarget {
-	constructor ({ kind = 'audio', label = '', source = null, settings = {}, constraints = {}, feed = null, control = null, picture = null, id = randomUUID() } = {}) {
+	constructor ({ kind = 'audio', label = '', source = null, settings = {}, constraints = {}, feed = null, control = null, picture = null, enabled = true, readyState = 'live', id = randomUUID() } = {}) {
 		super()
 		this._id = id
 		this._kind = kind
@@ -13,9 +13,9 @@ class MediaStreamTrack extends EventTarget {
 		this._feed = feed
 		this._control = control
 		this._picture = picture
-		this._enabled = true
-		this._readyState = 'live'
-		if (source?._tracks instanceof Set) { source._tracks.add(this) }
+		this._enabled = Boolean(enabled)
+		this._readyState = readyState === 'ended' ? 'ended' : 'live'
+		source?.onTrackAdded?.(this)
 	}
 
 	get id () { return this._id }
@@ -26,7 +26,16 @@ class MediaStreamTrack extends EventTarget {
 	get contentHint () { return '' }
 	get feed () { return this._feed }
 	get control () { return this._control }
-	get currentFrame () { return this._picture === null || this._readyState === 'ended' ? null : this._picture() }
+	get currentFrame () {
+		if (this._picture === null || this._readyState === 'ended') { return null }
+		const frame = this._picture()
+		if (frame === null || this._enabled) { return frame }
+		if (this._black?.length !== frame.data.length) {
+			this._black = new Uint8Array(frame.data.length)
+			for (let i = 3; i < this._black.length; i += 4) { this._black[i] = 255 }
+		}
+		return { ...frame, planes: [ this._black ], data: this._black }
+	}
 
 	get enabled () { return this._enabled }
 	set enabled (value) { this._enabled = Boolean(value) }
@@ -34,7 +43,7 @@ class MediaStreamTrack extends EventTarget {
 	stop () {
 		if (this._readyState === 'ended') { return }
 		this._readyState = 'ended'
-		this._source?._stopTrack?.(this)
+		this._source?.onTrackStopped?.(this)
 	}
 
 	clone () {
@@ -47,23 +56,30 @@ class MediaStreamTrack extends EventTarget {
 			feed: this._feed,
 			control: this._control,
 			picture: this._picture,
+			enabled: this._enabled,
+			readyState: this._readyState,
 		})
 	}
 
-	_end () {
-		if (this._readyState === 'ended') { return false }
-		this._readyState = 'ended'
-		this.dispatchEvent(new Event('ended'))
-		return true
+	getSettings () {
+		const settings = typeof this._settings === 'function' ? this._settings() : this._settings
+		return { ...settings }
 	}
 
-	getSettings () { return { ...this._settings } }
 	getCapabilities () { return {} }
 	getConstraints () { return structuredClone(this._constraints) }
 	applyConstraints () { return Promise.resolve() }
 }
 
 defineEventHandlers(MediaStreamTrack.prototype, [ 'ended', 'mute', 'unmute' ])
+
+const endMediaStreamTrack = (track) => {
+	if (!(track instanceof MediaStreamTrack)) { throw new TypeError("track must be a MediaStreamTrack") }
+	if (track._readyState === 'ended') { return false }
+	track._readyState = 'ended'
+	track.dispatchEvent(new Event('ended'))
+	return true
+}
 
 class MediaStream extends EventTarget {
 	constructor (init) {
@@ -73,7 +89,8 @@ class MediaStream extends EventTarget {
 		if (init instanceof MediaStream) {
 			this._tracks = init.getTracks()
 		}
-		else if (Array.isArray(init)) {
+		else if (init !== undefined) {
+			if (typeof init?.[Symbol.iterator] !== 'function') { throw new TypeError("init must be a MediaStream or a sequence of MediaStreamTracks") }
 			for (const track of init) { this.addTrack(track) }
 		}
 	}
@@ -106,4 +123,5 @@ defineEventHandlers(MediaStream.prototype, [ 'addtrack', 'removetrack', 'active'
 module.exports = {
 	MediaStream,
 	MediaStreamTrack,
+	endMediaStreamTrack,
 }

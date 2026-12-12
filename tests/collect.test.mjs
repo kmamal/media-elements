@@ -29,8 +29,8 @@ const loadVideo = async (track, src) => {
 	const video = track(new E.Video(), 'element')
 	video.src = src
 	await once(video, 'canplaythrough')
-	const { _file: file, _reader: reader, _loader: loader } = video
-	return { file, reader, loader }
+	const { file, _loader: loader } = video._resource.source
+	return { file, reader: video._video.reader, loader }
 }
 
 T.test("a dropped video element releases its file", async (t) => {

@@ -3,7 +3,7 @@ import Fs from 'node:fs'
 import { Worker } from 'node:worker_threads'
 import E from '../src/index.js'
 import M from '@kmamal/media-decoders'
-import { Control, watchControl } from '../src/feed-player.js'
+import { ElementControl, ReaderControl } from '../src/control.js'
 import { root, fixture, sleep } from './helpers/common.mjs'
 
 const near = (a, b, epsilon) => Math.abs(a - b) <= epsilon
@@ -61,6 +61,7 @@ T.test("the feed player applies the element's transport", async (t) => {
 	t.ok(channels[0].every((x) => x === 0))
 	t.ok(near(audio.currentTime, 5120 / 44100, 1e-9), audio.currentTime)
 
+	audio.preservesPitch = false
 	audio.playbackRate = 2
 	await audio.play()
 	samples = await read(player, 1024)
@@ -70,6 +71,26 @@ T.test("the feed player applies the element's transport", async (t) => {
 	audio.pause()
 	t.ok(near(audio.currentTime, 9216 / 44100, 1e-9), audio.currentTime)
 
+	player.close()
+	audio.src = ''
+})
+
+T.test("the feed player preserves the pitch", async (t) => {
+	t.timeout(10e3)
+	const audio = new E.Audio(fixture('sine.wav'))
+	const [ feed ] = audio.captureStream().getAudioTracks()
+	const player = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
+	t.equal(audio.preservesPitch, true)
+	audio.playbackRate = 2
+	await audio.play()
+	const samples = await read(player, 8820)
+	let crossings = 0
+	for (let i = 1; i < samples.length; i++) {
+		if ((samples[i - 1] < 0) !== (samples[i] < 0)) { crossings += 1 }
+	}
+	t.ok(Math.abs(crossings - 2 * 440 * 0.2) < 10, crossings)
+	audio.pause()
+	t.ok(near(audio.currentTime, 0.4, 0.005), audio.currentTime)
 	player.close()
 	audio.src = ''
 })
@@ -148,7 +169,7 @@ T.test("a waiting feed player wakes when the transport changes", async (t) => {
 	const file = await M.open(source)
 	const feed = M.createAudioFeed()
 	file.tracks[0].attachFeed(feed)
-	const control = new Control()
+	const control = new ElementControl()
 	control.setTransport({ volume: 1, muted: false, paused: false, rate: 1 })
 	const player = E.createAudioFeedPlayer({ feed, control: control.buffer }, { sampleRate: 44100 })
 	let frames = 0
@@ -207,16 +228,14 @@ T.test("the element follows a feed player on a worker thread", async (t) => {
 })
 
 T.test("the element sees a player close while it handles the open", async (t) => {
-	const control = new Control()
+	const control = new ElementControl()
+	const reader = new ReaderControl(control.buffer)
 	const seen = []
-	const element = {
-		_onReaders (open) {
-			seen.push(open)
-			if (open) { control.addReaders(-1) }
-		},
-	}
-	watchControl(new WeakRef(element), control)
-	control.addReaders(1)
+	control.watchReaders((readers) => {
+		seen.push(readers > 0)
+		if (readers > 0) { reader.addReaders(-1) }
+	})
+	reader.addReaders(1)
 	await sleep(20)
 	t.equal(seen.join(), 'true,false')
 })
@@ -280,7 +299,7 @@ T.test("closing a feed player ends its wait", async (t) => {
 	const file = await M.open(source)
 	const feed = M.createAudioFeed()
 	file.tracks[0].attachFeed(feed)
-	const control = new Control()
+	const control = new ElementControl()
 	control.setTransport({ volume: 1, muted: false, paused: false, rate: 1 })
 	const player = E.createAudioFeedPlayer({ feed, control: control.buffer }, { sampleRate: 44100 })
 	let frames = 0

@@ -3,7 +3,7 @@ const { HTMLAudioElement } = require('./audio')
 const { HTMLVideoElement } = require('./video')
 const { MediaError } = require('./errors')
 const { TimeRanges } = require('./time-ranges')
-const { MediaStream, MediaStreamTrack } = require('./stream')
+const { MediaStream, MediaStreamTrack, endMediaStreamTrack } = require('./stream')
 const { createAudioFeedPlayer, reserveAudioFeedPlayer } = require('./feed-player')
 const { createVideoFeedSampler } = require('./feed-sampler')
 
@@ -19,6 +19,7 @@ module.exports = {
 	TimeRanges,
 	MediaStream,
 	MediaStreamTrack,
+	endMediaStreamTrack,
 	Audio,
 	Video,
 	createAudioFeedPlayer,

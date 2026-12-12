@@ -172,6 +172,7 @@ T.test("a looping feed wraps the position", async (t) => {
 	audio.loop = true
 	const [ feed ] = audio.captureStream().getAudioTracks()
 	const reader = E.createAudioFeedPlayer(feed, { sampleRate: 44100 })
+	const events = recordEvents(audio, [ 'seeking', 'seeked', 'ended' ])
 	await audio.play()
 	const channels = [ new Float32Array(4410) ]
 	let played = 0
@@ -183,6 +184,8 @@ T.test("a looping feed wraps the position", async (t) => {
 	audio.pause()
 	t.ok(Math.abs(audio.currentTime - 0.5) < 1e-6, audio.currentTime)
 	t.equal(audio.ended, false)
+	await sleep(10)
+	t.equal(events, [ 'seeking', 'seeked' ])
 	reader.close()
 	audio.src = ''
 })
@@ -224,7 +227,8 @@ T.test("a video decodes its picture and its sound", async (t) => {
 	video.src = fixture('short-audio.webm')
 	await video.play()
 	await sleep(300)
-	t.equal(video._file._native.attachedTracks().length, 2)
+	t.equal(video._audio.feed.track?.type, 'audio')
+	t.equal(video._video.feed().track?.type, 'video')
 	await once(video, 'ended')
 	t.equal(video.currentTime, 2)
 	t.ok(Math.abs(log.frames - 96000) < 480, log.frames)
@@ -251,4 +255,34 @@ T.test("a video picture follows its audio feed", async (t) => {
 	}
 	stop()
 	video.src = ''
+})
+
+T.test("a disabled or stopped track gives silence to its feed player", async (t) => {
+	t.timeout(10e3)
+	const audio = new E.Audio(fixture('sine.wav'))
+	const [ track ] = audio.captureStream().getAudioTracks()
+	t.equal(track.getSettings(), {})
+	const player = E.createAudioFeedPlayer(track, { sampleRate: 44100 })
+	await audio.play()
+	t.equal(track.getSettings(), { sampleRate: 44100, channelCount: 1 })
+	const channels = [ new Float32Array(441) ]
+	const peak = async () => {
+		await player.wait(441)
+		t.equal(player.readInto(channels), 441)
+		return Math.max(...channels[0].map(Math.abs))
+	}
+	t.ok(await peak() > 0.1)
+	track.enabled = false
+	t.equal(player.gain, 0)
+	await peak()
+	t.equal(await peak(), 0)
+	track.enabled = true
+	await peak()
+	t.ok(await peak() > 0.1)
+	track.stop()
+	await peak()
+	t.equal(await peak(), 0)
+	t.ok(audio.currentTime > 0.05)
+	player.close()
+	audio.src = ''
 })

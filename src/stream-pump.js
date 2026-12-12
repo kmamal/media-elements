@@ -1,12 +1,11 @@
 const Decoders = require('@kmamal/media-decoders')
 const { createAudioFeedPlayer } = require('./feed-player')
+const { wallNow } = require('./clock')
 
 const PUMP_RATE = 48000
 const PUMP_INTERVAL = 10
 const MAX_CHANNELS = 8
 const MAX_FRAMES = PUMP_RATE / 10
-
-const wallNow = () => performance.now() / 1e3
 
 class StreamPump {
 	constructor (feed, stream) {

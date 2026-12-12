@@ -41,3 +41,20 @@ T.test("media stream tracks keep their constraints", (t) => {
 	t.equal(track.clone().getConstraints(), constraints)
 	t.equal(new E.MediaStreamTrack().getConstraints(), {})
 })
+
+T.test("clones keep the state of the track", (t) => {
+	const track = new E.MediaStreamTrack()
+	track.enabled = false
+	t.equal(track.clone().enabled, false)
+	track.stop()
+	t.equal(track.clone().readyState, 'ended')
+})
+
+T.test("media streams take any iterable of tracks", (t) => {
+	const tracks = [ new E.MediaStreamTrack(), new E.MediaStreamTrack({ kind: 'video' }) ]
+	t.equal(new E.MediaStream(new Set(tracks)).getTracks(), tracks)
+	t.equal(new E.MediaStream(tracks.values()).getTracks(), tracks)
+	t.equal(new E.MediaStream().getTracks(), [])
+	t.throws(() => new E.MediaStream(tracks[0]))
+	t.throws(() => new E.MediaStream([ {} ]))
+})

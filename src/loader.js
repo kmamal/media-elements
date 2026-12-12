@@ -1,9 +1,11 @@
 const Path = require('node:path')
 const { fileURLToPath } = require('node:url')
+const Timers = require('node:timers')
 const Decoders = require('@kmamal/media-decoders')
 
 const REMOTE = /^(?:https?|data|blob):/iu
 const PROGRESS_INTERVAL = 350
+const STALL_TIMEOUT = 3e3
 
 const defaultResolve = (src) => {
 	const location = String(src)
@@ -40,6 +42,11 @@ class NetworkLoader {
 		this._generation = 0
 		this._closed = false
 		this._lastProgress = 0
+		this._stallTimer = null
+		this._suspended = false
+		this._position = 0
+		this._pumpStart = null
+		this._pumpBytes = 0
 		this.source = null
 		this.size = undefined
 		this.randomAccess = false
@@ -47,6 +54,7 @@ class NetworkLoader {
 	}
 
 	async start () {
+		this._watch()
 		const response = await this._request(0)
 		if (response.status === 206) {
 			const range = parseContentRange(response.headers.get('content-range'))
@@ -83,12 +91,17 @@ class NetworkLoader {
 	async _pump (response, offset, generation) {
 		const source = this.source
 		let position = offset
+		this._position = offset
+		this._pumpStart = null
+		this._pumpBytes = 0
+		this._suspended = false
 		try {
 			if (!response.body) {
 				const bytes = new Uint8Array(await response.arrayBuffer())
 				if (generation !== this._generation || source.closed) { return }
 				source.push(position, bytes)
 				position += bytes.byteLength
+				this._position = position
 			}
 			else {
 				const reader = response.body.getReader()
@@ -101,25 +114,37 @@ class NetworkLoader {
 					if (done) { break }
 					const wantMore = source.push(position, value)
 					position += value.byteLength
+					this._position = position
+					if (this._pumpStart === null) { this._pumpStart = performance.now() }
+					else { this._pumpBytes += value.byteLength }
 					this._progress()
+					this._watch()
 					if (!wantMore) {
+						this._unwatch()
+						this._suspended = true
 						this._callbacks.onSuspend?.()
 						await source.drain()
 						if (generation !== this._generation || source.closed) {
 							reader.cancel().catch(() => {})
 							return
 						}
+						this._suspended = false
+						this._pumpStart = null
+						this._pumpBytes = 0
+						this._watch()
 					}
 				}
 			}
 		}
 		catch (error) {
 			if (generation !== this._generation || this._closed || source.closed) { return }
+			this._unwatch()
 			source.fail(error.message)
 			this._callbacks.onError?.(error)
 			return
 		}
 
+		this._unwatch()
 		if (this.size === undefined || position >= this.size) {
 			source.end()
 			if (offset === 0 || this.randomAccess) {
@@ -127,6 +152,21 @@ class NetworkLoader {
 				this._callbacks.onComplete?.()
 			}
 		}
+	}
+
+	_watch () {
+		if (this._stallTimer) { Timers.clearTimeout(this._stallTimer) }
+		this._stallTimer = Timers.setTimeout(() => {
+			this._stallTimer = null
+			if (!this._closed) { this._callbacks.onStalled?.() }
+		}, STALL_TIMEOUT)
+		this._stallTimer.unref()
+	}
+
+	_unwatch () {
+		if (!this._stallTimer) { return }
+		Timers.clearTimeout(this._stallTimer)
+		this._stallTimer = null
 	}
 
 	_progress () {
@@ -140,12 +180,14 @@ class NetworkLoader {
 		if (!this.randomAccess || this._closed) { return }
 		const generation = ++this._generation
 		this.complete = false
+		this._watch()
 		let response
 		try {
 			response = await this._request(offset)
 		}
 		catch (error) {
 			if (generation !== this._generation || this._closed || this.source.closed) { return }
+			this._unwatch()
 			this.source.fail(error.message)
 			this._callbacks.onError?.(error)
 			return
@@ -158,6 +200,15 @@ class NetworkLoader {
 		this._pump(response, start, generation)
 	}
 
+	canPlayThrough (seconds) {
+		if (this.complete || this._suspended || this.size === undefined) { return true }
+		const remaining = this.size - this._position
+		if (remaining <= 0) { return true }
+		if (this._pumpBytes === 0) { return false }
+		const elapsed = (performance.now() - this._pumpStart) / 1e3
+		return remaining / (this._pumpBytes / elapsed) <= seconds
+	}
+
 	bufferedFraction () {
 		if (!this.source || !this.size) { return [] }
 		return this.source.bufferedRanges.map(([ start, end ]) => [ start / this.size, end / this.size ])
@@ -166,6 +217,7 @@ class NetworkLoader {
 	close () {
 		if (this._closed) { return }
 		this._closed = true
+		this._unwatch()
 		this._generation++
 		this._controller?.abort()
 		this.source?.close()
