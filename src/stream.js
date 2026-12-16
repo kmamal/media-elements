@@ -1,8 +1,13 @@
 const { randomUUID } = require('node:crypto')
 const { defineEventHandlers } = require('./webidl')
 
+const CREATE = Symbol('create')
+
 class MediaStreamTrack extends EventTarget {
-	constructor ({ kind = 'audio', label = '', source = null, settings = {}, constraints = {}, feed = null, control = null, picture = null, enabled = true, readyState = 'live', id = randomUUID() } = {}) {
+	static _create (init) { return new MediaStreamTrack(CREATE, init) }
+
+	constructor (token, { kind = 'audio', label = '', source = null, settings = {}, constraints = {}, feed = null, control = null, picture = null, muted = false, enabled = true, readyState = 'live', id = randomUUID() } = {}) {
+		if (token !== CREATE) { throw new TypeError("Illegal constructor") }
 		super()
 		this._id = id
 		this._kind = kind
@@ -13,15 +18,17 @@ class MediaStreamTrack extends EventTarget {
 		this._feed = feed
 		this._control = control
 		this._picture = picture
+		this._muted = Boolean(muted)
 		this._enabled = Boolean(enabled)
 		this._readyState = readyState === 'ended' ? 'ended' : 'live'
+		this._observers = new Set()
 		source?.onTrackAdded?.(this)
 	}
 
 	get id () { return this._id }
 	get kind () { return this._kind }
 	get label () { return this._label }
-	get muted () { return false }
+	get muted () { return this._muted }
 	get readyState () { return this._readyState }
 	get contentHint () { return '' }
 	get feed () { return this._feed }
@@ -44,10 +51,15 @@ class MediaStreamTrack extends EventTarget {
 		if (this._readyState === 'ended') { return }
 		this._readyState = 'ended'
 		this._source?.onTrackStopped?.(this)
+		this._notify()
+	}
+
+	_notify () {
+		for (const observer of this._observers) { observer() }
 	}
 
 	clone () {
-		return new MediaStreamTrack({
+		return MediaStreamTrack._create({
 			kind: this._kind,
 			label: this._label,
 			source: this._source,
@@ -56,6 +68,7 @@ class MediaStreamTrack extends EventTarget {
 			feed: this._feed,
 			control: this._control,
 			picture: this._picture,
+			muted: this._muted,
 			enabled: this._enabled,
 			readyState: this._readyState,
 		})
@@ -73,12 +86,19 @@ class MediaStreamTrack extends EventTarget {
 
 defineEventHandlers(MediaStreamTrack.prototype, [ 'ended', 'mute', 'unmute' ])
 
-const endMediaStreamTrack = (track) => {
+const _endMediaStreamTrack = (track) => {
 	if (!(track instanceof MediaStreamTrack)) { throw new TypeError("track must be a MediaStreamTrack") }
 	if (track._readyState === 'ended') { return false }
 	track._readyState = 'ended'
+	track._notify()
 	track.dispatchEvent(new Event('ended'))
 	return true
+}
+
+const _setMediaStreamTrackMuted = (track, muted) => {
+	if (track._muted === muted || track._readyState === 'ended') { return }
+	track._muted = muted
+	track.dispatchEvent(new Event(muted ? 'mute' : 'unmute'))
 }
 
 class MediaStream extends EventTarget {
@@ -86,6 +106,8 @@ class MediaStream extends EventTarget {
 		super()
 		this._id = randomUUID()
 		this._tracks = []
+		this._watchers = new Set()
+		this._onTrackChange = () => { this._notify() }
 		if (init instanceof MediaStream) {
 			this._tracks = init.getTracks()
 		}
@@ -105,12 +127,35 @@ class MediaStream extends EventTarget {
 
 	addTrack (track) {
 		if (!(track instanceof MediaStreamTrack)) { throw new TypeError("track must be a MediaStreamTrack") }
-		if (!this._tracks.includes(track)) { this._tracks.push(track) }
+		if (this._tracks.includes(track)) { return }
+		this._tracks.push(track)
+		if (this._watchers.size === 0) { return }
+		track._observers.add(this._onTrackChange)
+		this._notify()
 	}
 
 	removeTrack (track) {
 		const index = this._tracks.indexOf(track)
-		if (index !== -1) { this._tracks.splice(index, 1) }
+		if (index === -1) { return }
+		this._tracks.splice(index, 1)
+		if (this._watchers.size === 0) { return }
+		track._observers.delete(this._onTrackChange)
+		this._notify()
+	}
+
+	_watch (watcher) {
+		if (this._watchers.size === 0) {
+			for (const track of this._tracks) { track._observers.add(this._onTrackChange) }
+		}
+		this._watchers.add(watcher)
+		return () => {
+			if (!this._watchers.delete(watcher) || this._watchers.size > 0) { return }
+			for (const track of this._tracks) { track._observers.delete(this._onTrackChange) }
+		}
+	}
+
+	_notify () {
+		for (const watcher of this._watchers) { watcher() }
 	}
 
 	clone () {
@@ -118,10 +163,11 @@ class MediaStream extends EventTarget {
 	}
 }
 
-defineEventHandlers(MediaStream.prototype, [ 'addtrack', 'removetrack', 'active', 'inactive' ])
+defineEventHandlers(MediaStream.prototype, [ 'addtrack', 'removetrack' ])
 
 module.exports = {
 	MediaStream,
 	MediaStreamTrack,
-	endMediaStreamTrack,
+	_endMediaStreamTrack,
+	_setMediaStreamTrackMuted,
 }

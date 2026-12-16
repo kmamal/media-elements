@@ -7,8 +7,16 @@ const { PlaybackClock } = require('./playback-clock')
 const { MediaResource, NETWORK_EMPTY, NETWORK_IDLE, NETWORK_LOADING, NETWORK_NO_SOURCE } = require('./media-resource')
 const { weakly } = require('./resources')
 const { AudioOutput } = require('./audio-output')
-const { MediaStream } = require('./stream')
+const { MediaStream, _setMediaStreamTrackMuted } = require('./stream')
 const { RemotePlayback } = require('./remote-playback')
+const {
+	fileTrackInit,
+	streamTrackInit,
+	createAudioTrack,
+	createVideoTrack,
+	createAudioTrackList,
+	createVideoTrackList,
+} = require('./tracks')
 
 const HAVE_NOTHING = 0
 const HAVE_METADATA = 1
@@ -24,6 +32,10 @@ const captureHooks = (owner) => {
 	return {
 		onReaders: bind((element) => { element._syncReaders() }, false),
 		picture: bind((element) => element._readFrame(), null),
+		source: {
+			onTrackAdded: bind((element, track) => { element._captured.add(track) }),
+			onTrackStopped: bind((element, track) => { element._captured.delete(track) }),
+		},
 	}
 }
 
@@ -62,6 +74,8 @@ const EVENTS = [
 	'waitingforkey',
 ]
 
+const preferredTrack = (tracks) => tracks.find((track) => track.default) ?? tracks[0] ?? null
+
 const checkRate = (value, name) => {
 	const rate = checkFinite(value, name)
 	if (rate < 0) { throw notSupportedError(`${name} must be non-negative`) }
@@ -74,6 +88,9 @@ class HTMLMediaElement extends EventTarget {
 		super()
 		this._resource = new MediaResource({
 			onStream: (source) => { this._onStream(source) },
+			onStreamActive: () => { if (this._ended && this._autoplay) { this._internalPlay() } },
+			onStreamInactive: () => { this._finish() },
+			onStreamTracks: () => { this._onStreamTracks() },
 			onOpen: (source) => { this._onOpen(source) },
 			onUnsupported: (message) => { this._fail(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED, message) },
 			onError: (message) => { this._failLoading(message) },
@@ -99,6 +116,8 @@ class HTMLMediaElement extends EventTarget {
 		this._autoplay = false
 		this._loop = false
 		this._muted = false
+		this._captured = new Set()
+		this._mutingQueued = false
 		this._defaultMuted = false
 		this._volume = 1
 		this._playbackRate = 1
@@ -117,6 +136,7 @@ class HTMLMediaElement extends EventTarget {
 		this._error = null
 		this._pendingPlay = []
 		this._canAutoplay = true
+		this._playRequested = false
 		this._played = new PlayedRanges()
 		this._defaultStart = 0
 		this._duration = NaN
@@ -125,6 +145,8 @@ class HTMLMediaElement extends EventTarget {
 		this._outputs = [ this._audio ]
 		this._playback = new PlaybackClock(this._audio, () => { this._tick() })
 		this._stream = null
+		this._audioTracks = createAudioTrackList(() => { this._onAudioTracksChange() })
+		this._videoTracks = createVideoTrackList(() => { this._onVideoTracksChange() })
 	}
 
 	get _file () { return this._resource.file }
@@ -147,6 +169,7 @@ class HTMLMediaElement extends EventTarget {
 	get autoplay () { return this._autoplay }
 	set autoplay (value) {
 		this._autoplay = Boolean(value)
+		this._applyHold()
 	}
 
 	get loop () { return this._loop }
@@ -177,18 +200,18 @@ class HTMLMediaElement extends EventTarget {
 		this._fire('volumechange')
 	}
 
-	get playbackRate () { return this._playbackRate }
+	get playbackRate () { return this._srcObject === null ? this._playbackRate : 1 }
 	set playbackRate (value) {
 		const v = checkRate(value, 'playbackRate')
-		if (v === this._playbackRate) { return }
+		if (this._srcObject !== null || v === this._playbackRate) { return }
 		this._retime(() => { this._playbackRate = v })
 		this._fire('ratechange')
 	}
 
-	get defaultPlaybackRate () { return this._defaultPlaybackRate }
+	get defaultPlaybackRate () { return this._srcObject === null ? this._defaultPlaybackRate : 1 }
 	set defaultPlaybackRate (value) {
 		const v = checkRate(value, 'defaultPlaybackRate')
-		if (v === this._defaultPlaybackRate) { return }
+		if (this._srcObject !== null || v === this._defaultPlaybackRate) { return }
 		this._defaultPlaybackRate = v
 		this._fire('ratechange')
 	}
@@ -204,10 +227,15 @@ class HTMLMediaElement extends EventTarget {
 		const preload = String(value).toLowerCase()
 		this._preload = preload === '' ? 'auto' : [ 'none', 'auto' ].includes(preload) ? preload : 'metadata'
 		if (this._preload !== 'none') { this._resource.resume() }
+		this._applyHold()
 	}
 
 	get crossOrigin () { return this._crossOrigin }
-	set crossOrigin (value) { this._crossOrigin = value === null ? null : String(value) }
+	set crossOrigin (value) {
+		this._crossOrigin = value === null ? null
+			: String(value).toLowerCase() === 'use-credentials' ? 'use-credentials'
+			: 'anonymous'
+	}
 
 	get controls () { return false }
 	set controls (_) {}
@@ -225,6 +253,9 @@ class HTMLMediaElement extends EventTarget {
 	get error () { return this._error }
 
 	get duration () { return this._duration }
+
+	get audioTracks () { return this._audioTracks }
+	get videoTracks () { return this._videoTracks }
 
 	get currentTime () {
 		if (this._defaultStart !== 0) { return this._defaultStart }
@@ -279,7 +310,7 @@ class HTMLMediaElement extends EventTarget {
 
 	captureStream () {
 		if (this._stream === null) {
-			const hooks = captureHooks(this)
+			const hooks = { ...captureHooks(this), muted: !this._potentiallyPlaying() }
 			const tracks = []
 			for (const output of this._outputs) { tracks.push(output.capture(this, hooks)) }
 			this._stream = new MediaStream(tracks)
@@ -324,6 +355,17 @@ class HTMLMediaElement extends EventTarget {
 			rate: rate > 0 ? rate : 1,
 			preservesPitch: this._preservesPitch,
 		})
+		this._syncCapturedMuted()
+	}
+
+	_syncCapturedMuted () {
+		if (this._mutingQueued || this._captured.size === 0) { return }
+		this._mutingQueued = true
+		queueTask(() => {
+			this._mutingQueued = false
+			const muted = !this._potentiallyPlaying()
+			for (const track of [ ...this._captured ]) { _setMediaStreamTrackMuted(track, muted) }
+		})
 	}
 
 	_transportPaused () { return !this._potentiallyPlaying() || this._rate() === 0 }
@@ -332,7 +374,7 @@ class HTMLMediaElement extends EventTarget {
 
 	_shouldRun () { return this._potentiallyPlaying() && !this._seeking && !this._stalled }
 
-	_rate () { return this._srcObject === null ? this._playbackRate : 1 }
+	_rate () { return this.playbackRate }
 
 	_hasMedia () { return this._file !== null || this._srcObject !== null && this._readyState >= HAVE_METADATA }
 
@@ -426,6 +468,7 @@ class HTMLMediaElement extends EventTarget {
 
 		this._closeSource()
 		this._canAutoplay = true
+		this._playRequested = false
 		this._paused = true
 		this._ended = false
 		this._seeking = false
@@ -438,6 +481,8 @@ class HTMLMediaElement extends EventTarget {
 		this._playback.reset()
 		this._applyTransport()
 		for (const output of this._outputs) { output.reset() }
+		this._audioTracks._clear()
+		this._videoTracks._clear()
 
 		if (wasActive) {
 			this._fire('emptied')
@@ -471,6 +516,8 @@ class HTMLMediaElement extends EventTarget {
 		this._duration = Infinity
 		this._defaultStart = 0
 		this._resource.idle()
+		this._syncStreamTracks()
+		source.pick(() => this._audioTracks._playing())
 		this._setReadyState(HAVE_METADATA)
 		source.start()
 		this._updatePump()
@@ -488,8 +535,11 @@ class HTMLMediaElement extends EventTarget {
 		const { file } = source
 		file.setLoop(this._loop)
 
-		const tracks = this._outputs.map((output) => output.pick(file))
-		if (tracks.every((track) => track === null)) {
+		const audio = file.tracks.filter((track) => track.type === 'audio')
+		const video = file.tracks.filter((track) => track.type === 'video')
+		const chosen = { audio: preferredTrack(audio), video: preferredTrack(video) }
+		const tracks = this._outputs.map((output) => chosen[output.kind])
+		if (chosen.audio === null && chosen.video === null) {
 			this._fail(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED, "the file has no audio or video track")
 			return
 		}
@@ -498,6 +548,15 @@ class HTMLMediaElement extends EventTarget {
 			if (track !== null && output.essential && !track.decodable) {
 				this._fail(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED, `no decoder for the ${track.codec} ${track.type} track`)
 				return
+			}
+		}
+		const listed = file.tracks.filter((track) => track.type === 'audio' || track.type === 'video')
+		for (const [ index, track ] of listed.entries()) {
+			if (track.type === 'audio') {
+				this._audioTracks._add(createAudioTrack(fileTrackInit(track, index + 1), track === chosen.audio))
+			}
+			else {
+				this._videoTracks._add(createVideoTrack(fileTrackInit(track, index + 1), track === chosen.video))
 			}
 		}
 		for (const [ index, output ] of this._outputs.entries()) { output.select(tracks[index]) }
@@ -525,6 +584,57 @@ class HTMLMediaElement extends EventTarget {
 		this._onFirstData()
 	}
 
+	_syncStreamTracks () {
+		const stream = this._srcObject
+		const lists = { audio: this._audioTracks, video: this._videoTracks }
+		const current = new Set(stream.getTracks())
+		const known = new Set()
+		for (const list of Object.values(lists)) {
+			for (const track of [ ...list ]) {
+				if (current.has(track._source)) { known.add(track._source) }
+				else { list._remove(track) }
+			}
+		}
+		for (const source of current) {
+			if (known.has(source)) { continue }
+			const init = streamTrackInit(source)
+			if (source.kind === 'audio') { lists.audio._add(createAudioTrack(init, true)) }
+			else if (source.kind === 'video') {
+				lists.video._add(createVideoTrack(init, lists.video.selectedIndex === -1))
+			}
+		}
+	}
+
+	_onStreamTracks () {
+		if (this._readyState < HAVE_METADATA) { return }
+		this._syncStreamTracks()
+	}
+
+	_onAudioTracksChange () {
+		if (this._srcObject !== null) {
+			this._resource.source?.sync()
+			return
+		}
+		const track = this._audioTracks._playing()
+		if (this._file === null || track === this._audio.track) { return }
+		this._retime(() => {
+			this._audio.detach()
+			this._audio.select(track)
+			this._attachFeed()
+		})
+		this._tick()
+	}
+
+	_onVideoTracksChange () {}
+
+	_stopSampling () {
+		if (this._stalled) { this._unstall() }
+		if (this._seeking) {
+			queueTask(() => { this._finishSeek() })
+		}
+		if (this._readyState < HAVE_CURRENT_DATA) { this._onFirstData() }
+	}
+
 	_setReadyState (state) {
 		const previous = this._readyState
 		this._readyState = state
@@ -548,12 +658,19 @@ class HTMLMediaElement extends EventTarget {
 			this._fire('canplaythrough')
 			if (this._paused && this._autoplay && this._canAutoplay) { this._internalPlay() }
 		}
+		this._syncCapturedMuted()
 	}
 
 	_onFirstData () {
 		if (this._readyState >= HAVE_CURRENT_DATA) { return }
 		this._setReadyState(HAVE_CURRENT_DATA)
+		this._applyHold()
 		this._becomeReady()
+	}
+
+	_applyHold () {
+		const limited = this._preload !== 'auto' && !this._autoplay && !this._playRequested
+		this._resource.hold(limited && !this._seeking && this._readyState >= HAVE_CURRENT_DATA)
 	}
 
 	_becomeReady () {
@@ -603,8 +720,10 @@ class HTMLMediaElement extends EventTarget {
 		}
 
 		this._resource.resume()
+		this._playRequested = true
+		this._applyHold()
 
-		if (this._ended && this._duration > 0) { this._seek(0) }
+		if (this._ended && this._duration > 0 && this._srcObject === null) { this._seek(0) }
 
 		const promise = new Promise((resolve, reject) => { this._pendingPlay.push({ resolve, reject }) })
 		this._canAutoplay = false
@@ -647,6 +766,7 @@ class HTMLMediaElement extends EventTarget {
 		this._seeking = true
 		this._ended = false
 		this._stalled = false
+		this._applyHold()
 		this._fire('seeking')
 
 		this._playback.seek(target, this._file ? this._file.seek(target) : this._playback.segment + 1)
@@ -661,6 +781,7 @@ class HTMLMediaElement extends EventTarget {
 	_finishSeek () {
 		if (!this._seeking) { return }
 		this._seeking = false
+		this._applyHold()
 		this._commit()
 		this._startRun()
 		this._fire('timeupdate')

@@ -66,6 +66,7 @@ T.test("a slow download can play but not play through", async (t) => {
 	const server = await startServer({ delay: 100, chunk: 256 })
 	try {
 		const audio = new E.Audio()
+		audio.preload = 'auto'
 		const events = recordEvents(audio, [ 'canplay', 'canplaythrough', 'suspend' ])
 		audio.src = server.url('short-audio.webm')
 		await once(audio, 'canplay')
@@ -75,6 +76,83 @@ T.test("a slow download can play but not play through", async (t) => {
 		t.equal(audio.networkState, audio.NETWORK_LOADING)
 		t.equal(events, [ 'canplay', 'canplaythrough' ])
 		audio.src = ''
+	}
+	finally { await server.close() }
+})
+
+const waitUntil = async (check) => {
+	while (!check()) { await sleep(20) }
+}
+
+const downloaded = (video) => video.buffered.length === 1 && video.buffered.start(0) === 0 && video.buffered.end(0) === video.duration
+
+T.test("preload metadata stops downloading after the first frame", async (t) => {
+	t.timeout(20e3)
+	const server = await startServer({ delay: 5 })
+	try {
+		const video = new E.Video()
+		const events = recordEvents(video, [ 'loadeddata', 'suspend' ])
+		video.src = server.url('big-tail.mp4')
+		await once(video, 'loadeddata')
+		await waitUntil(() => video.networkState === video.NETWORK_IDLE)
+		t.equal(events.slice(-2), [ 'loadeddata', 'suspend' ])
+		const end = video.buffered.end(0)
+		t.ok(end < video.duration, { end })
+		await sleep(300)
+		t.equal(video.buffered.end(0), end)
+		video.play()
+		t.equal(video.networkState, video.NETWORK_LOADING)
+		await waitUntil(() => downloaded(video))
+		video.pause()
+		video.src = ''
+	}
+	finally { await server.close() }
+})
+
+T.test("setting preload to auto resumes the download", async (t) => {
+	t.timeout(20e3)
+	const server = await startServer({ delay: 5 })
+	try {
+		const video = new E.Video()
+		video.src = server.url('big-tail.mp4')
+		await once(video, 'loadeddata')
+		await waitUntil(() => video.networkState === video.NETWORK_IDLE)
+		t.ok(!downloaded(video))
+		video.preload = 'auto'
+		await waitUntil(() => downloaded(video))
+		t.equal(video.paused, true)
+		video.src = ''
+	}
+	finally { await server.close() }
+})
+
+T.test("preload auto keeps downloading", async (t) => {
+	t.timeout(20e3)
+	const server = await startServer({ delay: 5 })
+	try {
+		const video = new E.Video()
+		video.preload = 'auto'
+		video.src = server.url('big-tail.mp4')
+		await waitUntil(() => downloaded(video))
+		video.src = ''
+	}
+	finally { await server.close() }
+})
+
+T.test("a seek loads its frame while the download is held", async (t) => {
+	t.timeout(20e3)
+	const server = await startServer({ delay: 5 })
+	try {
+		const video = new E.Video()
+		video.src = server.url('big-tail.mp4')
+		await once(video, 'loadeddata')
+		await waitUntil(() => video.networkState === video.NETWORK_IDLE)
+		video.currentTime = 1.05
+		await once(video, 'seeked')
+		t.ok(Math.abs(picture(video).timestamp - 1) < 1e-6)
+		await waitUntil(() => video.networkState === video.NETWORK_IDLE)
+		t.ok(!downloaded(video))
+		video.src = ''
 	}
 	finally { await server.close() }
 })

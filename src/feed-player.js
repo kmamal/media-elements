@@ -6,7 +6,7 @@ class AudioFeedPlayer {
 	constructor (audio, options) {
 		if (audio === null || typeof audio !== 'object') { throw new TypeError("audio must be a MediaStreamTrack or an object") }
 		if (audio.feed === null) { throw new TypeError("the track has no feed") }
-		const { reserved = false, applyVolume = true, ...rest } = options ?? {}
+		const { _reserved: reserved = false, applyVolume = true, ...rest } = options ?? {}
 		const control = new ReaderControl(audio.control ?? undefined)
 		this._reader = Decoders.createAudioFeedReader(audio.feed, rest)
 		this._control = control
@@ -72,7 +72,7 @@ class AudioFeedPlayer {
 
 const createAudioFeedPlayer = (audio, options) => new AudioFeedPlayer(audio, options)
 
-const reserveAudioFeedPlayer = (audio) => {
+const _reserveAudioFeedPlayer = (audio) => {
 	if (audio === null || typeof audio !== 'object') { throw new TypeError("audio must be a MediaStreamTrack or an object") }
 	if (audio.control === null || audio.control === undefined) { return }
 	new ReaderControl(audio.control).addReaders(1)
@@ -80,5 +80,5 @@ const reserveAudioFeedPlayer = (audio) => {
 
 module.exports = {
 	createAudioFeedPlayer,
-	reserveAudioFeedPlayer,
+	_reserveAudioFeedPlayer,
 }

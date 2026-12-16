@@ -35,8 +35,50 @@ class HTMLVideoElement extends HTMLMediaElement {
 		return Promise.reject(notSupportedError("Picture-in-Picture is not supported"))
 	}
 
-	get videoWidth () { return this._readyState >= HAVE_METADATA ? this._video.width : 0 }
-	get videoHeight () { return this._readyState >= HAVE_METADATA ? this._video.height : 0 }
+	get videoWidth () {
+		if (this._srcObject !== null) { this._refresh() }
+		return this._readyState >= HAVE_METADATA ? this._video.width : 0
+	}
+
+	get videoHeight () {
+		if (this._srcObject !== null) { this._refresh() }
+		return this._readyState >= HAVE_METADATA ? this._video.height : 0
+	}
+
+	_syncStreamTracks () {
+		super._syncStreamTracks()
+		this._followStream(this._position())
+	}
+
+	_followStream (time) {
+		const resized = this._video.pull(this._videoTracks._playing(), time)
+		if (resized && this._readyState >= HAVE_METADATA) { this._fire('resize') }
+	}
+
+	_sample (time) {
+		if (this._srcObject !== null && (this._potentiallyPlaying() || this._video.frame === null)) {
+			this._followStream(time)
+		}
+		return super._sample(time)
+	}
+
+	_onVideoTracksChange () {
+		if (this._srcObject !== null) {
+			this._followStream(this._position())
+			this._schedule()
+			return
+		}
+		const selected = this._videoTracks._playing()
+		const track = selected?.decodable ? selected : null
+		const file = this._file
+		if (file === null || track === this._video.track) { return }
+		this._retime(() => {
+			if (this._video.replace(track)) { this._fire('resize') }
+			this._playback.segment = file.seek(this._playback.time)
+		})
+		if (!this._sampling()) { this._stopSampling() }
+		this._tick()
+	}
 
 	_readFrame () {
 		this._refresh()
@@ -55,8 +97,8 @@ class HTMLVideoElement extends HTMLMediaElement {
 	getVideoPlaybackQuality () {
 		return {
 			creationTime: performance.now(),
-			totalVideoFrames: this._video.presentedFrames,
-			droppedVideoFrames: 0,
+			totalVideoFrames: this._video.presentedFrames + this._video.droppedFrames,
+			droppedVideoFrames: this._video.droppedFrames,
 			corruptedVideoFrames: 0,
 		}
 	}

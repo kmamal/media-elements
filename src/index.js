@@ -3,8 +3,9 @@ const { HTMLAudioElement } = require('./audio')
 const { HTMLVideoElement } = require('./video')
 const { MediaError } = require('./errors')
 const { TimeRanges } = require('./time-ranges')
-const { MediaStream, MediaStreamTrack, endMediaStreamTrack } = require('./stream')
-const { createAudioFeedPlayer, reserveAudioFeedPlayer } = require('./feed-player')
+const { TrackEvent, AudioTrack, VideoTrack, AudioTrackList, VideoTrackList } = require('./tracks')
+const { MediaStream, MediaStreamTrack, _endMediaStreamTrack } = require('./stream')
+const { createAudioFeedPlayer, _reserveAudioFeedPlayer } = require('./feed-player')
 const { createVideoFeedSampler } = require('./feed-sampler')
 
 class Audio extends HTMLAudioElement {}
@@ -17,12 +18,17 @@ module.exports = {
 	HTMLVideoElement,
 	MediaError,
 	TimeRanges,
+	TrackEvent,
+	AudioTrack,
+	VideoTrack,
+	AudioTrackList,
+	VideoTrackList,
 	MediaStream,
 	MediaStreamTrack,
-	endMediaStreamTrack,
+	_endMediaStreamTrack,
 	Audio,
 	Video,
 	createAudioFeedPlayer,
-	reserveAudioFeedPlayer,
+	_reserveAudioFeedPlayer,
 	createVideoFeedSampler,
 }

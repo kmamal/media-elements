@@ -11,26 +11,8 @@ export interface MediaTrackSettings {
 	[key: string]: any
 }
 
-export interface MediaStreamTrackSource {
-	onTrackAdded? (track: MediaStreamTrack): void
-	onTrackStopped? (track: MediaStreamTrack): void
-}
-
-export interface MediaStreamTrackInit {
-	kind?: string
-	label?: string
-	source?: MediaStreamTrackSource | null
-	settings?: MediaTrackSettings | (() => MediaTrackSettings)
-	constraints?: Record<string, any>
-	feed?: SharedArrayBuffer | null
-	control?: SharedArrayBuffer | null
-	picture?: (() => VideoFrame | null) | null
-	enabled?: boolean
-	readyState?: MediaStreamTrackState
-}
-
 export class MediaStreamTrack extends EventTarget {
-	constructor (init?: MediaStreamTrackInit)
+	private constructor ()
 	readonly contentHint: string
 	readonly id: string
 	readonly kind: string
@@ -53,16 +35,12 @@ export class MediaStreamTrack extends EventTarget {
 	stop (): void
 }
 
-export function endMediaStreamTrack (track: MediaStreamTrack): boolean
-
 export class MediaStream extends EventTarget {
 	constructor (init?: MediaStream | Iterable<MediaStreamTrack>)
 	readonly active: boolean
 	readonly id: string
 	onaddtrack: ((this: MediaStream, event: Event) => any) | null
 	onremovetrack: ((this: MediaStream, event: Event) => any) | null
-	onactive: ((this: MediaStream, event: Event) => any) | null
-	oninactive: ((this: MediaStream, event: Event) => any) | null
 
 	addTrack (track: MediaStreamTrack): void
 	clone (): MediaStream
@@ -95,6 +73,47 @@ export class TimeRanges {
 	readonly length: number
 	start (index: number): number
 	end (index: number): number
+}
+
+export class TrackEvent extends Event {
+	constructor (type: string, init?: EventInit & { track?: AudioTrack | VideoTrack | null })
+	readonly track: AudioTrack | VideoTrack | null
+}
+
+declare class MediaTrack {
+	protected constructor ()
+	readonly id: string
+	readonly kind: string
+	readonly label: string
+	readonly language: string
+}
+
+export class AudioTrack extends MediaTrack {
+	enabled: boolean
+}
+
+export class VideoTrack extends MediaTrack {
+	selected: boolean
+}
+
+type TrackListEventHandler = ((event: Event) => any) | null
+type TrackEventHandler = ((event: TrackEvent) => any) | null
+
+declare class TrackList<Track> extends EventTarget {
+	protected constructor ()
+	readonly length: number
+	readonly [index: number]: Track
+	getTrackById (id: string): Track | null
+	[Symbol.iterator] (): IterableIterator<Track>
+	onchange: TrackListEventHandler
+	onaddtrack: TrackEventHandler
+	onremovetrack: TrackEventHandler
+}
+
+export class AudioTrackList extends TrackList<AudioTrack> {}
+
+export class VideoTrackList extends TrackList<VideoTrack> {
+	readonly selectedIndex: number
 }
 
 type EventHandler = ((this: HTMLMediaElement, event: Event) => any) | null
@@ -149,6 +168,8 @@ export class HTMLMediaElement extends EventTarget {
 	readonly buffered: TimeRanges
 	readonly seekable: TimeRanges
 	readonly played: TimeRanges
+	readonly audioTracks: AudioTrackList
+	readonly videoTracks: VideoTrackList
 
 	fastSeek (time: number): void
 	getStartDate (): Date
@@ -252,12 +273,10 @@ export interface AudioFeedPlayer {
 }
 
 export interface AudioFeedPlayerOptions extends AudioFeedReaderOptions {
-	reserved?: boolean
 	applyVolume?: boolean
 }
 
 export function createAudioFeedPlayer (audio: MediaStreamTrack | { feed: AudioFeed | SharedArrayBuffer, control?: SharedArrayBuffer }, options?: AudioFeedPlayerOptions): AudioFeedPlayer
-export function reserveAudioFeedPlayer (audio: MediaStreamTrack | { feed?: AudioFeed | SharedArrayBuffer, control?: SharedArrayBuffer }): void
 
 export interface VideoFeedSampler {
 	readonly format: FrameFormat

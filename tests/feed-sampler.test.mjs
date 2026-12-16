@@ -38,7 +38,7 @@ T.test("only video elements capture a video track", (t) => {
 	t.equal(stream.getAudioTracks().length, 1)
 	t.throws(() => E.createVideoFeedSampler(track, { format: 'bgr', width: 64, height: 48 }))
 	t.throws(() => E.createVideoFeedSampler(track, { format: 'gray' }))
-	t.throws(() => E.createVideoFeedSampler(new E.MediaStreamTrack({ kind: 'video' }), OPTIONS))
+	t.throws(() => E.createVideoFeedSampler(E.MediaStreamTrack._create({ kind: 'video' }), OPTIONS))
 })
 
 T.test("a feed sampler reads the picture while the element shows it too", async (t) => {
@@ -107,6 +107,54 @@ T.test("two feed samplers read one element at once", async (t) => {
 	const later = await sample(yuv, player, audioTrack.feed)
 	t.ok(Math.abs(frameNumber(later.frame) - later.expected) <= 1, `${frameNumber(later.frame)} ${later.expected}`)
 	yuv.close()
+	player.close()
+	video.src = ''
+})
+
+T.test("a feed sampler gives black frames for a disabled track and none for an ended one", async (t) => {
+	t.timeout(10e3)
+	const video = new E.Video()
+	video.src = fixture('vp9.webm')
+	const stream = video.captureStream()
+	const [ audioTrack ] = stream.getAudioTracks()
+	const [ videoTrack ] = stream.getVideoTracks()
+	await once(video, 'canplaythrough')
+	const gray = E.createVideoFeedSampler(videoTrack, OPTIONS)
+	const player = E.createAudioFeedPlayer(audioTrack, { sampleRate: 48000 })
+	await video.play()
+	await play(player, 0.5)
+	const { frame } = await sample(gray, player, audioTrack.feed)
+	video.pause()
+	const position = M.getAudioPosition(audioTrack.feed)
+	const yuv = E.createVideoFeedSampler(videoTrack, { format: 'yuv420p', width: 32, height: 16 })
+	const raw = E.createVideoFeedSampler({ feed: videoTrack.feed }, OPTIONS)
+	await Promise.all([ gray.wait(position), yuv.wait(position), raw.wait(position) ])
+	const shown = gray.at(position).frame
+	const luma = shown.fullRange ? 0 : 16
+	t.ok(frame.data.some((value) => value !== luma))
+
+	videoTrack.enabled = false
+	const black = gray.at(position).frame
+	t.equal(black.timestamp, shown.timestamp)
+	t.ok(black.data.every((value) => value === luma))
+	t.equal(gray.at(position).frame, black)
+	const planes = yuv.at(position).frame.planes
+	t.ok(planes[0].every((value) => value === luma))
+	t.ok(planes[1].every((value) => value === 128) && planes[2].every((value) => value === 128))
+	t.equal(raw.at(position).frame, shown)
+
+	videoTrack.enabled = true
+	t.equal(gray.at(position).frame, shown)
+
+	videoTrack.stop()
+	t.equal(gray.at(position), { frame: null, ended: true })
+	t.ok(gray.ended)
+	await gray.wait(position)
+	t.equal(raw.at(position).frame, shown)
+
+	gray.close()
+	yuv.close()
+	raw.close()
 	player.close()
 	video.src = ''
 })

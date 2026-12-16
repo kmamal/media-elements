@@ -82,6 +82,7 @@ T.test("a playing element is kept until it pauses", async (t) => {
 	const start = async () => {
 		const video = track(new E.Video(), 'element')
 		video.src = fixture('vp9.webm')
+		video.loop = true
 		await video.play()
 		return { ref: new WeakRef(video), file: video._file }
 	}

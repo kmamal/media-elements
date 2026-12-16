@@ -24,13 +24,20 @@ const sourceHooks = (owner) => {
 	return {
 		onDecodeError: bind((resource, error) => { resource._delegate.onDecodeError(error.message) }),
 		onProgress: bind((resource) => { resource._delegate.onProgress() }),
-		onSuspend: bind((resource) => { resource._delegate.onSuspend() }),
+		onSuspend: bind((resource) => {
+			resource.networkState = NETWORK_IDLE
+			resource._delegate.onSuspend()
+		}),
+		onResume: bind((resource) => { resource.networkState = NETWORK_LOADING }),
 		onStalled: bind((resource) => { resource._delegate.onStalled() }),
 		onComplete: bind((resource) => {
 			resource.networkState = NETWORK_IDLE
 			resource._delegate.onComplete()
 		}),
 		onError: bind((resource, error) => { resource._delegate.onError(error.message) }),
+		onActive: bind((resource) => { resource._delegate.onStreamActive() }),
+		onInactive: bind((resource) => { resource._delegate.onStreamInactive() }),
+		onTracks: bind((resource) => { resource._delegate.onStreamTracks() }),
 	}
 }
 
@@ -61,7 +68,7 @@ class MediaResource {
 
 	selectStream (stream) {
 		this.select('')
-		const source = hold(this, new StreamSource(stream))
+		const source = hold(this, new StreamSource(stream, sourceHooks(this)))
 		this.source = source
 		queueTask(() => {
 			if (!source.closed) { this._delegate.onStream(source) }
@@ -72,6 +79,8 @@ class MediaResource {
 		if (this.networkState !== NETWORK_IDLE || this.source !== null || this.currentSrc === '') { return }
 		this.fetch()
 	}
+
+	hold (held) { this.source?.hold(held) }
 
 	fetch () {
 		this.networkState = NETWORK_LOADING

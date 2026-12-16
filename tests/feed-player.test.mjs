@@ -244,14 +244,14 @@ T.test("a reserved feed player holds the element until another thread opens it",
 	t.timeout(10e3)
 	const audio = new E.Audio(fixture('sine.wav'))
 	const [ track ] = audio.captureStream().getAudioTracks()
-	E.reserveAudioFeedPlayer(track)
+	E._reserveAudioFeedPlayer(track)
 	await audio.play()
 	await sleep(100)
 	t.equal(audio.currentTime, 0)
 	const script = `
 		const { workerData, parentPort } = require('node:worker_threads')
 		const E = require(${JSON.stringify(`${root}/src/index.js`)})
-		const player = E.createAudioFeedPlayer(workerData.feed, { sampleRate: 44100, reserved: true })
+		const player = E.createAudioFeedPlayer(workerData.feed, { sampleRate: 44100, _reserved: true })
 		const channels = [ new Float32Array(4410) ]
 		player.wait(4410).then(() => {
 			parentPort.postMessage(player.readInto(channels))
@@ -281,7 +281,7 @@ T.test("a playing element stops its clock as soon as a player is reserved", asyn
 	const [ track ] = audio.captureStream().getAudioTracks()
 	await audio.play()
 	await sleep(50)
-	E.reserveAudioFeedPlayer(track)
+	E._reserveAudioFeedPlayer(track)
 	const from = audio.currentTime
 	const until = performance.now() + 100
 	let spins = 0

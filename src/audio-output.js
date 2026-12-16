@@ -18,7 +18,7 @@ class AudioOutput {
 	get sampling () { return false }
 	get hasPicture () { return false }
 
-	pick (file) { return file.tracks.find((track) => track.type === 'audio') ?? null }
+	get kind () { return 'audio' }
 
 	select (track) { this.track = track }
 
@@ -28,13 +28,15 @@ class AudioOutput {
 
 	deadline () { return null }
 
-	capture (owner, { onReaders }) {
+	capture (owner, { onReaders, source, muted }) {
 		this.feed = holdFeed(owner, Decoders.createAudioFeed())
 		this._control = new ElementControl()
 		this._control.watchReaders(onReaders)
 		const bind = weakly(this)
-		return new MediaStreamTrack({
+		return MediaStreamTrack._create({
 			kind: 'audio',
+			source,
+			muted,
 			feed: this.feed.buffer,
 			control: this._control.buffer,
 			settings: bind((output) => output.settings(), {}),

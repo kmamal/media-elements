@@ -7,19 +7,29 @@ const PUMP_INTERVAL = 10
 const MAX_CHANNELS = 8
 const MAX_FRAMES = PUMP_RATE / 10
 
+const playable = (track) => track.feed instanceof SharedArrayBuffer && track.readyState === 'live'
+
 class StreamPump {
-	constructor (feed, stream) {
+	constructor (feed, pick) {
+		this._pick = pick
+		this._track = null
 		this._player = null
-		this._writer = null
-		this._timer = null
-		const track = stream.getAudioTracks().find((item) => item.feed instanceof SharedArrayBuffer && item.readyState === 'live')
-		if (track === undefined) { return }
-		this._player = createAudioFeedPlayer(track, { sampleRate: PUMP_RATE, applyVolume: false })
 		this._writer = Decoders.createAudioFeedWriter(feed, { sampleRate: PUMP_RATE })
 		this._channels = Array.from({ length: MAX_CHANNELS }, () => new Float32Array(MAX_FRAMES))
 		this._start = wallNow()
 		this._done = 0
 		this._timer = setInterval(() => { this._pump() }, PUMP_INTERVAL)
+		this.sync()
+	}
+
+	sync () {
+		if (this._timer === null) { return }
+		const picked = this._pick()
+		const track = picked !== null && playable(picked) ? picked : null
+		if (track === this._track) { return }
+		this._player?.close()
+		this._track = track
+		this._player = track && createAudioFeedPlayer(track, { sampleRate: PUMP_RATE, applyVolume: false })
 	}
 
 	_pump () {
@@ -31,9 +41,15 @@ class StreamPump {
 		}
 		if (frames <= 0) { return }
 		this._done += frames
-		const channels = this._channels.map((channel) => channel.subarray(0, frames))
-		this._player.readInto(channels)
-		this._writer.write(channels.slice(0, Math.max(1, this._player.channels)))
+
+		const views = this._channels.map((channel) => channel.subarray(0, frames))
+		if (this._player === null) {
+			views[0].fill(0)
+			this._writer.write(views.slice(0, 1))
+			return
+		}
+		this._player.readInto(views)
+		this._writer.write(views.slice(0, Math.max(1, this._player.channels)))
 	}
 
 	close () {
@@ -41,7 +57,9 @@ class StreamPump {
 		clearInterval(this._timer)
 		this._timer = null
 		this._writer.end()
-		this._player.close()
+		this._player?.close()
+		this._player = null
+		this._track = null
 	}
 }
 

@@ -44,6 +44,8 @@ class NetworkLoader {
 		this._lastProgress = 0
 		this._stallTimer = null
 		this._suspended = false
+		this._held = false
+		this._release = null
 		this._position = 0
 		this._pumpStart = null
 		this._pumpBytes = 0
@@ -119,6 +121,16 @@ class NetworkLoader {
 					else { this._pumpBytes += value.byteLength }
 					this._progress()
 					this._watch()
+					if (this._held) {
+						this._unwatch()
+						this._callbacks.onSuspend?.()
+						await new Promise((resolve) => { this._release = resolve })
+						if (generation !== this._generation || source.closed) {
+							reader.cancel().catch(() => {})
+							return
+						}
+						this._watch()
+					}
 					if (!wantMore) {
 						this._unwatch()
 						this._suspended = true
@@ -129,6 +141,7 @@ class NetworkLoader {
 							return
 						}
 						this._suspended = false
+						this._callbacks.onResume?.()
 						this._pumpStart = null
 						this._pumpBytes = 0
 						this._watch()
@@ -180,6 +193,7 @@ class NetworkLoader {
 		if (!this.randomAccess || this._closed) { return }
 		const generation = ++this._generation
 		this.complete = false
+		this._callbacks.onResume?.()
 		this._watch()
 		let response
 		try {
@@ -198,6 +212,16 @@ class NetworkLoader {
 		if (response.status !== 206) { start = 0 }
 		this.source.restart(start)
 		this._pump(response, start, generation)
+	}
+
+	hold (held) {
+		this._held = held
+		if (held) { return }
+		const release = this._release
+		if (!release) { return }
+		this._release = null
+		this._callbacks.onResume?.()
+		release()
 	}
 
 	canPlayThrough (seconds) {
@@ -221,6 +245,7 @@ class NetworkLoader {
 		this._generation++
 		this._controller?.abort()
 		this.source?.close()
+		this.hold(false)
 	}
 }
 

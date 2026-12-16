@@ -417,7 +417,7 @@ T.test("preload", async (t) => {
 	t.equal(frameNumber(picture(metadata)), 0)
 	metadata.src = ''
 
-	t.equal(new E.Audio().preload, 'auto')
+	t.equal(new E.Audio().preload, 'metadata')
 	const values = new E.Video()
 	values.preload = 'AUTO'
 	t.equal(values.preload, 'auto')
@@ -427,6 +427,21 @@ T.test("preload", async (t) => {
 	t.equal(values.preload, 'auto')
 	values.preload = 'none'
 	t.equal(values.preload, 'none')
+})
+
+T.test("crossOrigin", (t) => {
+	const video = new E.Video()
+	t.equal(video.crossOrigin, null)
+	video.crossOrigin = ''
+	t.equal(video.crossOrigin, 'anonymous')
+	video.crossOrigin = 'USE-CREDENTIALS'
+	t.equal(video.crossOrigin, 'use-credentials')
+	video.crossOrigin = 'bogus'
+	t.equal(video.crossOrigin, 'anonymous')
+	video.crossOrigin = undefined
+	t.equal(video.crossOrigin, 'anonymous')
+	video.crossOrigin = null
+	t.equal(video.crossOrigin, null)
 })
 
 T.test("canPlayType", (t) => {
@@ -503,6 +518,20 @@ T.test("loading again resets the playback quality", async (t) => {
 	t.ok(video.getVideoPlaybackQuality().totalVideoFrames > 0)
 	video.load()
 	t.equal(video.getVideoPlaybackQuality().totalVideoFrames, 0)
+	video.src = ''
+})
+
+T.test("getVideoPlaybackQuality() counts the frames skipped while the element was busy as dropped", async (t) => {
+	t.timeout(10e3)
+	const video = new E.Video()
+	video.src = fixture('vp9.webm')
+	await once(video, 'canplaythrough')
+	await video.play()
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600)
+	await once(video, 'ended')
+	const { totalVideoFrames, droppedVideoFrames } = video.getVideoPlaybackQuality()
+	t.equal(totalVideoFrames, 20)
+	t.ok(droppedVideoFrames >= 4)
 	video.src = ''
 })
 
