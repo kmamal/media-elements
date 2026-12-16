@@ -1,5 +1,5 @@
 {
-  "version": "0.0.4",
+  "version": "0.0.5",
   "name": "@kmamal/media-elements",
   "description": "HTML audio and video elements for Node.js",
   "keywords": [
