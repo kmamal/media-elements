@@ -35,8 +35,5 @@
   },
   "devDependencies": {
     "@kmamal/testing": "0.0.34"
-  },
-  "allowScripts": {
-    "@kmamal/media-decoders": true
   }
 }

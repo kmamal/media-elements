@@ -14,13 +14,9 @@ Supported formats are the ones that the installed [`@kmamal/media-decoders`](htt
 npm install @kmamal/media-elements
 ```
 
-Future versions of npm will require you to approve scripts before they run.
-This package depends on [`@kmamal/media-decoders`](https://github.com/kmamal/media-decoders), which comes with prebuilt binaries.
-Approve the install script of `media-decoders` with:
-
-```sh
-npm install-scripts approve @kmamal/media-decoders
-```
+This package depends on [`@kmamal/media-decoders`](https://github.com/kmamal/media-decoders), whose prebuilt binaries come in a separate package for each platform, which npm installs automatically as optional dependencies.
+No install scripts run, so there is nothing to approve.
+Don't install with `--omit=optional`, since that leaves out the binaries.
 
 ## Examples
 
