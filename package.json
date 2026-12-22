@@ -31,7 +31,7 @@
     "test": "npx @kmamal/testing"
   },
   "dependencies": {
-    "@kmamal/media-decoders": "0.1.7"
+    "@kmamal/media-decoders": "0.1.8-0"
   },
   "devDependencies": {
     "@kmamal/testing": "0.0.34"
