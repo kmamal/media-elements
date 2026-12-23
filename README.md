@@ -15,7 +15,7 @@ npm install @kmamal/media-elements
 ```
 
 This package depends on [`@kmamal/media-decoders`](https://github.com/kmamal/media-decoders), whose prebuilt binaries come in a separate package for each platform, which npm installs automatically as optional dependencies.
-No install scripts run, so there is nothing to approve.
+On a platform without prebuilt binaries, build them from source by following the instructions of [`@kmamal/media-decoders`](https://github.com/kmamal/media-decoders/blob/main/docs/building-from-source.md).
 Don't install with `--omit=optional`, since that leaves out the binaries.
 
 ## Examples
